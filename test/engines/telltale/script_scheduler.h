@@ -273,6 +273,42 @@ struct PropertyHandleTestAccess {
 		set("Trigger - Footstep Properties - sailor", PropertyValue::kPropertySetHandle, "sand.prop");
 	}
 
+	static bool prepareLookAt(ScriptScheduler &scheduler, const char *source, Diagnostic &error, bool authoredMarker = false,
+	                          const ByteBuffer *markerInline = nullptr) {
+		uint scene = scheduler._scenes.size(), actor = 0;
+		for (uint i = 0; i < scheduler._scenes.size(); ++i) {
+			for (uint j = 0; j < scheduler._scenes[i].definition.agents.size(); ++j) {
+				if (scheduler._scenes[i].definition.agents[j].name == "actor") {
+					scene = i;
+					actor = j;
+					scheduler._scenes[i].active = true;
+					break;
+				}
+			}
+		}
+		if (scene == scheduler._scenes.size())
+			return false;
+		scheduler._scenes[scene].world = true;
+		auto &object = *scheduler.agentObject(scene, actor);
+		if (!scheduler.resolveProperties(object, error))
+			return false;
+		auto &file = object.properties.entries[Preferences::hash("Eye Look-At Properties", 22)];
+		file.type = PropertyValue::kPropertySetHandle;
+		file.string = source;
+		auto &pos = object.properties.entries[Preferences::hash("Eye Look-At Position", 20)];
+		pos.type = PropertyValue::kVector3;
+		pos.components[1] = 2;
+		pos.components[2] = 3;
+		if (authoredMarker) {
+			SceneAgent marker;
+			marker.name = "obj_lookAtactor";
+			if (markerInline)
+				marker.inlineBytes = *markerInline;
+			scheduler._scenes[scene].definition.agents.push_back(marker);
+		}
+		return scheduler.prepareWorld(scene, error);
+	}
+
 	static void addPathCamera(ScriptScheduler &scheduler, const char *path) {
 		addStepTrigger(scheduler);
 		auto &world = scheduler._scenes[0];
@@ -4195,6 +4231,56 @@ public:
 		camera.rotation.transform(forward);
 		TS_ASSERT_DELTA(forward.y(), -1, .0001);
 		TS_ASSERT_DELTA(camera.position.y(), 5.5, .0001);
+	}
+
+	void testWalkAnimatorCreatesALocalEyeTargetForScriptAttachments() {
+		auto data = hideInline();
+		mountScenes(false, "actor", false, "authored.prop", &data);
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TSM_ASSERT(error.detail.c_str(), Telltale::PropertyHandleTestAccess::prepareLookAt(scheduler, "authored.prop", error));
+		const auto result = scheduler.startAuthored(R"lua(
+			local marker="obj_lookAtactor"
+			assert(AgentExists(marker))
+			assert(rawequal(AgentGetParent(marker), AgentFind("actor")))
+			local p=AgentGetPos(marker)
+			assert(p.x==0 and p.y==2 and p.z==3)
+			AgentSetPos("actor",{x=1,y=0,z=4})
+			local w=AgentGetWorldPos(marker)
+			assert(w.x==1 and w.y==2 and w.z==7)
+			AgentDetach(marker)
+			assert(AgentGetParent(marker)==nil)
+			AgentAttach(marker, "actor")
+			assert(AgentGetPos(marker).z==3)
+			assert(not AgentExists("obj_lookAtobj_lookAtactor"))
+		)lua", "eye marker", 1000, id);
+		TS_ASSERT_EQUALS(result.error.detail, "");
+		TS_ASSERT(result.status == Status::Complete);
+	}
+
+	void testEmptyLookAtPropertiesDoNotCreateATarget() {
+		auto data = hideInline();
+		mountScenes(false, "actor", false, "authored.prop", &data);
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TSM_ASSERT(error.detail.c_str(), Telltale::PropertyHandleTestAccess::prepareLookAt(scheduler, "", error));
+		const auto result = scheduler.startAuthored("assert(not AgentExists('obj_lookAtactor'))", "no marker", 100, id);
+		TS_ASSERT(result.status == Status::Complete);
+	}
+
+	void testAuthoredEyeTargetIsPreserved() {
+		auto data = hideInline();
+		auto markerInline = hideInline();
+		mountScenes(false, "actor", false, "authored.prop", &data);
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TSM_ASSERT(error.detail.c_str(), Telltale::PropertyHandleTestAccess::prepareLookAt(scheduler, "authored.prop", error, true, &markerInline));
+		const auto result = scheduler.startAuthored(R"lua(
+			assert(AgentExists('obj_lookAtactor'))
+			assert(AgentGetParent('obj_lookAtactor')==nil)
+		)lua", "authored eye marker", 100, id);
+		TS_ASSERT_EQUALS(result.error.detail, "");
+		TS_ASSERT(result.status == Status::Complete);
 	}
 
 	void testEmptyCameraPathKeepsTheAuthoredPose() {

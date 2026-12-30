@@ -330,7 +330,7 @@ bool ScriptScheduler::prepareWorld(uint scene, Diagnostic &error) {
 	auto &world = _scenes[scene];
 	if (world.prepared)
 		return true;
-	const auto &agents = world.definition.agents;
+	auto &agents = world.definition.agents;
 	for (uint i = 0; i < agents.size(); ++i) {
 		const auto &record = agents[i];
 		if (record.propertyResources.empty())
@@ -445,6 +445,54 @@ bool ScriptScheduler::prepareWorld(uint scene, Diagnostic &error) {
 			world.triggers.push_back(zone);
 			if (!zone.multipleTargets)
 				break;
+		}
+	}
+	if (world.world || world.animatedOverlay) {
+		// Materialize the local eye target named by actor properties before
+		// scripts can attach it, matching the original game's generated agent.
+		const uint authoredCount = agents.size();
+		for (uint i = 0; i < authoredCount; ++i) {
+			if (agents[i].propertyResources.empty())
+				continue;
+			auto *actor = agentObject(scene, i);
+			if (!resolveProperties(*actor, error))
+				return false;
+			const uint64 lookAtKey = Preferences::hash("Eye Look-At Properties", 22);
+			const auto lookAt = actor->properties.entries.find(lookAtKey);
+			if (lookAt == actor->properties.entries.end())
+				continue;
+			if (lookAt->_value.type != PropertyValue::kPropertySetHandle)
+				return worldError(error, agents[i].name, "Invalid eye look-at properties");
+			if (lookAt->_value.string.empty())
+				continue;
+			const uint64 positionKey = Preferences::hash("Eye Look-At Position", 20);
+			const auto position = actor->properties.entries.find(positionKey);
+			if (position == actor->properties.entries.end() || position->_value.type != PropertyValue::kVector3)
+				return worldError(error, agents[i].name, "Invalid eye look-at position");
+			const Common::String markerName = "obj_lookAt" + agents[i].name;
+			uint existingScene, existingAgent;
+			if (activeAgent(markerName.c_str(), markerName.size(), existingScene, existingAgent))
+				continue;
+			if (agents.size() >= 4096)
+				return worldError(error, agents[i].name, "Scene agent limit exceeded creating eye target");
+			const Common::String propertySource = lookAt->_value.string;
+			if (!loadPropertyFile(propertySource, error))
+				return false;
+			SceneAgent marker;
+			marker.name = markerName;
+			marker.created = true;
+			marker.propertyResources.push_back(propertySource);
+			const uint markerIndex = agents.size();
+			agents.push_back(Common::move(marker));
+			auto *target = agentObject(scene, markerIndex);
+			target->localPosition.x = position->_value.components[0];
+			target->localPosition.y = position->_value.components[1];
+			target->localPosition.z = position->_value.components[2];
+			target->authoredPosition = target->localPosition;
+			target->hasPosition = true;
+			target->localRotation.w = 1;
+			if (!resolveProperties(*target, error) || !attach(*target, *actor, false))
+				return worldError(error, markerName, "Unable to create eye look-at target");
 		}
 	}
 	if (world.cameraStack.empty() && !world.cameras.empty())
