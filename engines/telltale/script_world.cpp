@@ -228,16 +228,22 @@ int ScriptScheduler::agentGetCamera(State *state) {
 	return pushSceneCamera(state, agent->scene);
 }
 
-int ScriptScheduler::pushSceneCamera(State *state, uint scene) {
-	auto &scheduler = owner(state);
+// An overlay may push a camera in its setup script, before either the
+// first SceneGetCamera call or the first world update.
+void ScriptScheduler::prepareCameraScene(State *state, uint scene) {
 	char message[256] = {};
 	{
 		Diagnostic error;
-		if (!scheduler.prepareWorld(scene, error))
+		if (!prepareWorld(scene, error))
 			Common::sprintf_s(message, "%s: %s", error.resource.c_str(), error.detail.c_str());
 	}
 	if (*message)
-		return luaL_error(state, "%s", message);
+		luaL_error(state, "%s", message);
+}
+
+int ScriptScheduler::pushSceneCamera(State *state, uint scene) {
+	auto &scheduler = owner(state);
+	scheduler.prepareCameraScene(state, scene);
 	const auto &cameras = scheduler._scenes[scene].cameraStack;
 	if (cameras.empty()) {
 		lua_pushnil(state);
@@ -296,6 +302,7 @@ int ScriptScheduler::cameraControl(State *state) {
 	auto *object = lua_gettop(state) == 1 ? scheduler.argumentAgent(state) : nullptr;
 	if (!object)
 		return luaL_error(state, "Expected one active camera");
+	scheduler.prepareCameraScene(state, object->scene);
 	auto &world = scheduler._scenes[object->scene];
 	if (op == kSettle) {
 		if (world.cameraStack.empty() || world.cameraStack.back() != object->agent)
@@ -336,13 +343,13 @@ bool ScriptScheduler::prepareWorld(uint scene, Diagnostic &error) {
 			camera |= inherits(file->values, "module_camera.prop") || inherits(file->values, "cam_ui.prop");
 			trigger |= inherits(file->values, "module_trigger.prop");
 		}
-		if (!world.world && !camera && !trigger)
+		if (!world.world && !world.animatedOverlay && !camera && !trigger)
 			continue;
 		auto *object = agentObject(scene, i);
 		if (!resolveProperties(*object, error))
 			return false;
 		const auto &props = object->properties;
-		if (world.world) {
+		if (world.world || world.animatedOverlay) {
 			const auto *range = property(props, "Idle Scale Range", PropertyValue::kRange);
 			const auto *start = property(props, "Idle Force Start", PropertyValue::kFloat);
 			if (!object->idleClock.configure(range, start, Preferences::hash(record.name.c_str(), record.name.size())))
@@ -351,22 +358,49 @@ bool ScriptScheduler::prepareWorld(uint scene, Diagnostic &error) {
 		if (camera) {
 			world.cameras.push_back(i);
 			const auto *mode = property(props, "NavCam - Mode", PropertyValue::kNavMode);
-			if (mode && mode->integer == 4) {
+			const auto *path = property(props, "NavCam - Animation", PropertyValue::kAnimOrChore);
+			// A camera can inherit path mode without specifying a path.
+			// In that case its own transform remains in effect.
+			if (mode && (mode->integer == CameraTrack::kAim || mode->integer == CameraTrack::kFollow ||
+			             (mode->integer == CameraTrack::kPath && path && !path->secondary.empty()))) {
+				CameraTrack track;
+				track.mode = static_cast<CameraTrack::Mode>(mode->integer);
+				track.agent = track.guide = i;
 				const auto *target = property(props, "NavCam - Target Agent", PropertyValue::kString);
 				const auto *dampen = property(props, "NavCam - Dampen", PropertyValue::kFloat);
-				const auto path = props.entries.find(0x69a6ca56926b0cd2ULL);
-				uint actorScene, index;
-				if (!target || !activeAgent(target->string.c_str(), target->string.size(), actorScene, index) ||
-				    actorScene != scene || path == props.entries.end() || path->_value.type != PropertyValue::kAnimOrChore ||
-				    path->_value.secondary.empty() || world.tracks.size() >= 64)
-					return worldError(error, record.name, "Invalid navigation camera path or target");
-				CameraTrack track;
-				ChoreDefinition chore;
-				if (!ChoreReader::load(*_resources, path->_value.secondary, chore, error) || !track.path.parse(chore, error))
-					return false;
-				track.agent = i;
-				track.target = index;
+				uint actorScene;
+				if (!target || !activeAgent(target->string.c_str(), target->string.size(), actorScene, track.target) ||
+				    actorScene != scene || world.tracks.size() >= 64)
+					return worldError(error, record.name, "Invalid navigation camera target");
 				track.dampen = dampen ? dampen->components[0] : 0;
+				if (track.mode == CameraTrack::kPath) {
+					ChoreDefinition chore;
+					if (!ChoreReader::load(*_resources, path->secondary, chore, error) || !track.path.parse(chore, error))
+						return false;
+				} else {
+					if (const auto *offset = property(props, "NavCam - Target Offset", PropertyValue::kVector3))
+						copyVector(track.offset, *offset);
+					auto *actor = agentObject(scene, track.target);
+					if (!resolveProperties(*actor, error))
+						return false;
+					// The LookHere anchor and nav offset are both in the target's frame.
+					const auto anchor = actor->properties.entries.find(0x59367b1fee7b13b2ULL);
+					if (anchor != actor->properties.entries.end() && anchor->_value.type == PropertyValue::kVector3) {
+						track.offset.x += anchor->_value.components[0];
+						track.offset.y += anchor->_value.components[1];
+						track.offset.z += anchor->_value.components[2];
+					}
+				}
+				if (track.mode == CameraTrack::kFollow) {
+					const auto guide = props.entries.find(0xaf22c0c1bb3ae257ULL);
+					const auto distance = props.entries.find(0x880557037ffd0ed3ULL);
+					if (guide == props.entries.end() || guide->_value.type != PropertyValue::kString ||
+					    !activeAgent(guide->_value.string.c_str(), guide->_value.string.size(), actorScene, track.guide) ||
+					    actorScene != scene || track.guide == i || distance == props.entries.end() ||
+					    distance->_value.type != PropertyValue::kFloat || !(distance->_value.components[0] > 0))
+						return worldError(error, record.name, "Invalid follow camera or distance");
+					track.distance = distance->_value.components[0];
+				}
 				world.tracks.push_back(Common::move(track));
 			}
 			const auto *push = property(props, "Camera Push", PropertyValue::kBool);
@@ -385,6 +419,7 @@ bool ScriptScheduler::prepareWorld(uint scene, Diagnostic &error) {
 			continue;
 		Trigger zone;
 		zone.agent = i;
+		zone.multipleTargets = target->string.empty();
 		copyVector(zone.low, *low);
 		copyVector(zone.high, *high);
 		if (enter)
@@ -396,7 +431,7 @@ bool ScriptScheduler::prepareWorld(uint scene, Diagnostic &error) {
 
 		for (uint actor = 0; actor < agents.size(); ++actor) {
 			const auto &name = agents[actor].name;
-			if (target->string.empty()) {
+			if (zone.multipleTargets) {
 				// Surface triggers have no single target. Each actor with a
 				// footstep property has its own enter and exit transitions.
 				const Common::String key = "Trigger - Footstep Properties - " + name;
@@ -408,7 +443,7 @@ bool ScriptScheduler::prepareWorld(uint scene, Diagnostic &error) {
 			}
 			zone.target = actor;
 			world.triggers.push_back(zone);
-			if (!target->string.empty())
+			if (!zone.multipleTargets)
 				break;
 		}
 	}
@@ -426,13 +461,19 @@ int ScriptScheduler::pushWorldEvent(State *state) {
 	auto *scheduler = static_cast<ScriptScheduler *>(lua_touserdata(state, lua_upvalueindex(1)));
 	const auto &event = *static_cast<const WorldEvent *>(lua_touserdata(state, 1));
 	switch (event.kind) {
-	case WorldEvent::kTrigger:
-		for (uint index : {event.target, event.trigger}) {
+	case WorldEvent::kTrigger: {
+		// Named triggers pass just the zone. Shared triggers also tell
+		// the callback which actor crossed its boundary.
+		auto push = [&](uint index) {
 			pushAgentPair(state, *scheduler->agentObject(event.scene, index));
 			lua_rawgeti(state, -1, 1);
 			lua_remove(state, -2);
-		}
-		return 2;
+		};
+		if (event.target >= 0)
+			push(event.target);
+		push(event.trigger);
+		return event.target >= 0 ? 2 : 1;
+	}
 	case WorldEvent::kCamera:
 		lua_pushlstring(state, event.camera.c_str(), event.camera.size());
 		break;
@@ -466,6 +507,131 @@ bool ScriptScheduler::callWorld(const Common::String &name, const WorldEvent &ev
 // Mode 4 follows an authored camera path. Minimize horizontal screen error
 // along the path, leaving the vertical composition to the original keys.
 // Searching the full curve first also handles a path that doubles back.
+bool ScriptScheduler::updateCameraPath(uint scene, CameraTrack &track, float elapsed, Diagnostic &error) {
+	AgentPose target;
+	if (!worldPose(scene, track.target, target, error))
+		return false;
+	auto *object = agentObject(scene, track.agent);
+	if (!initPosition(*object, error))
+		return false;
+	const auto &name = _scenes[scene].definition.agents[track.agent].name;
+	auto sample = [&](float seconds, SceneInlineVector &p, SceneInlineQuaternion &q) {
+		MenuValue pos, rot;
+		if (!track.path.sample(name, 0xa1fb3b4404d8c439ULL, seconds, pos) ||
+		    !track.path.sample(name, 0x53f29be330d2d613ULL, seconds, rot))
+			return false;
+		p.x = pos.components[0];
+		p.y = pos.components[1];
+		p.z = pos.components[2];
+		q.x = rot.components[0];
+		q.y = rot.components[1];
+		q.z = rot.components[2];
+		q.w = rot.components[3];
+		return true;
+	};
+	float best = -1, distance = 1e9f;
+	auto consider = [&](float t) {
+		SceneInlineVector p;
+		SceneInlineQuaternion q;
+		if (!sample(t, p, q))
+			return;
+		Math::Vector3d v = target.position - Math::Vector3d(p.x, p.y, p.z);
+		Math::Quaternion(q.x, q.y, q.z, q.w).inverse().transform(v);
+		if (v.z() < .01f)
+			return;
+		const float offset = fabsf(v.x() / v.z());
+		if (offset < distance) {
+			best = t;
+			distance = offset;
+		}
+	};
+	const float duration = track.path.duration();
+	float step = duration / 16;
+	for (int i = 0; i <= 16; ++i)
+		consider(i * step);
+	if (best < 0)
+		return true;
+	for (uint i = 0; i < 12; ++i) {
+		step *= .5f;
+		const float middle = best;
+		consider(MAX(0.f, middle - step));
+		consider(MIN(duration, middle + step));
+	}
+	if (track.time >= 0 && elapsed >= 0 && track.dampen > 0)
+		best = track.time + (1 - expf(-track.dampen * elapsed)) * (best - track.time);
+	track.time = best;
+	if (!sample(best, object->localPosition, object->localRotation))
+		return worldError(error, name, "Missing camera path keys");
+	return true;
+}
+
+bool ScriptScheduler::CameraTrack::aim(const AgentPose &origin, const AgentPose &actor, AgentPose &camera) const {
+	Math::Vector3d point(offset.x, offset.y, offset.z);
+	actor.rotation.transform(point);
+	point += actor.position;
+	const Math::Vector3d delta = point - origin.position;
+	const float length = delta.getMagnitude();
+	if (length < .00001f)
+		return false;
+	const float horizontal = sqrtf(delta.x() * delta.x() + delta.z() * delta.z());
+	const auto yaw = Math::Angle::arcTangent2(delta.x(), delta.z());
+	const auto pitch = Math::Angle::arcTangent2(-delta.y(), horizontal);
+	camera.rotation = Math::Quaternion::yAxis(yaw) * Math::Quaternion::xAxis(pitch);
+	camera.position = distance > 0 ? point - delta * (distance / length) : origin.position;
+	return true;
+}
+
+bool ScriptScheduler::updateCameraAim(uint scene, CameraTrack &track, float elapsed, Diagnostic &error) {
+	if (track.mode == CameraTrack::kFollow) {
+		// The guide can itself be a path camera, even though only the
+		// follower is on the camera stack.
+		for (auto &guide : _scenes[scene].tracks)
+			if (guide.agent == track.guide && guide.mode == CameraTrack::kPath &&
+			    !updateCameraPath(scene, guide, elapsed, error))
+				return false;
+	}
+	auto *object = agentObject(scene, track.agent);
+	AgentPose origin, actor, camera;
+	if (!initPosition(*object, error) || !worldPose(scene, track.guide, origin, error) ||
+	    !worldPose(scene, track.target, actor, error))
+		return false;
+	if (!track.aim(origin, actor, camera))
+		return true;
+	if (object->parented) {
+		SceneInlineTransform transform;
+		int parent;
+		const auto &record = _scenes[scene].definition.agents[track.agent];
+		if (!SceneInlineReader::parse(record, transform, error) || !parentIndex(scene, track.agent, transform, parent))
+			return worldError(error, record.name, "Invalid aim camera attachment");
+		if (parent >= 0) {
+			AgentPose base;
+			if (!worldPose(scene, parent, base, error))
+				return false;
+			const auto inv = base.rotation.inverse();
+			camera.position -= base.position;
+			inv.transform(camera.position);
+			camera.rotation = inv * camera.rotation;
+		}
+	}
+	auto &p = object->localPosition;
+	auto &q = object->localRotation;
+	if (elapsed >= 0 && track.dampen > 0) {
+		const float impulse = 1 - expf(-track.dampen * elapsed);
+		const Math::Vector3d last(p.x, p.y, p.z);
+		camera.position = last + (camera.position - last) * impulse;
+		camera.rotation = Math::Quaternion(q.x, q.y, q.z, q.w).slerpQuat(camera.rotation, impulse);
+	}
+	camera.rotation.normalize();
+	p.x = camera.position.x();
+	p.y = camera.position.y();
+	p.z = camera.position.z();
+	q.x = camera.rotation.x();
+	q.y = camera.rotation.y();
+	q.z = camera.rotation.z();
+	q.w = camera.rotation.w();
+	return true;
+}
+
 bool ScriptScheduler::updateCameraTrack(uint scene, uint camera, Diagnostic &error) {
 	auto &world = _scenes[scene];
 	if (world.tracks.empty())
@@ -476,70 +642,65 @@ bool ScriptScheduler::updateCameraTrack(uint scene, uint camera, Diagnostic &err
 		for (auto &track : world.tracks) {
 			if (track.agent != uint(current))
 				continue;
-			AgentPose target;
-			if (!worldPose(scene, track.target, target, error))
-				return false;
-			auto *object = agentObject(scene, current);
-			if (!initPosition(*object, error))
-				return false;
-			const auto &name = actors[current].name;
-			auto sample = [&](float seconds, SceneInlineVector &p, SceneInlineQuaternion &q) {
-				MenuValue pos, rot;
-				if (!track.path.sample(name, 0xa1fb3b4404d8c439ULL, seconds, pos) ||
-				    !track.path.sample(name, 0x53f29be330d2d613ULL, seconds, rot))
-					return false;
-				p.x = pos.components[0];
-				p.y = pos.components[1];
-				p.z = pos.components[2];
-				q.x = rot.components[0];
-				q.y = rot.components[1];
-				q.z = rot.components[2];
-				q.w = rot.components[3];
-				return true;
-			};
-			float best = -1, distance = 1e9f;
-			auto consider = [&](float t) {
-				SceneInlineVector p;
-				SceneInlineQuaternion q;
-				if (!sample(t, p, q))
-					return;
-				Math::Vector3d v = target.position - Math::Vector3d(p.x, p.y, p.z);
-				Math::Quaternion(q.x, q.y, q.z, q.w).inverse().transform(v);
-				if (v.z() < .01f)
-					return;
-				const float offset = fabsf(v.x() / v.z());
-				if (offset < distance) {
-					best = t;
-					distance = offset;
-				}
-			};
-			const float duration = track.path.duration();
-			float step = duration / 16;
-			for (int i = 0; i <= 16; ++i)
-				consider(i * step);
-			if (best < 0)
-				return true;
-			for (uint i = 0; i < 12; ++i) {
-				step *= .5f;
-				const float middle = best;
-				consider(MAX(0.f, middle - step));
-				consider(MIN(duration, middle + step));
-			}
-			if (track.time >= 0 && world.notifiedCamera == int(camera) && track.dampen > 0 && _frameCount) {
+			float elapsed = -1;
+			if (world.notifiedCamera == int(camera) && !world.settled && _frameCount) {
 				const uint last = (_frameIndex + ARRAYSIZE(_frameTimes) - 1) % ARRAYSIZE(_frameTimes);
-				const float impulse = 1 - expf(-track.dampen * _frameTimes[last] * world.timeScale);
-				best = track.time + impulse * (best - track.time);
+				elapsed = _frameTimes[last] * world.timeScale;
 			}
-			track.time = best;
-			if (!sample(best, object->localPosition, object->localRotation))
-				return worldError(error, name, "Missing camera path keys");
-			return true;
+			if (track.mode == CameraTrack::kPath)
+				return updateCameraPath(scene, track, elapsed, error);
+			return updateCameraAim(scene, track, elapsed, error);
 		}
 		SceneInlineTransform transform;
 		if (!SceneInlineReader::parse(actors[current], transform, error) || !parentIndex(scene, current, transform, current))
 			return worldError(error, world.name, "Invalid camera attachment");
 	}
 	return current < 0 || worldError(error, world.name, "Camera attachment depth limit exceeded");
+}
+
+bool ScriptScheduler::Trigger::intersects(const AgentPose &frame, const AgentPose &actor, const PropertySet *props) const {
+	using Math::Vector3d;
+	const auto inverse = frame.rotation.inverse();
+	Vector3d origin = actor.position - frame.position;
+	inverse.transform(origin);
+	const auto *a = props ? property(*props, "Extents Min", PropertyValue::kVector3) : nullptr;
+	const auto *b = props ? property(*props, "Extents Max", PropertyValue::kVector3) : nullptr;
+	if (!a || !b)
+		return origin.x() >= low.x && origin.x() <= high.x &&
+		       origin.y() >= low.y && origin.y() <= high.y &&
+		       origin.z() >= low.z && origin.z() <= high.z;
+
+	// Triggers such as a thin strip above the floor can intersect the
+	// actor without containing its origin. Work in the trigger's frame.
+	const Vector3d lo(low.x, low.y, low.z), hi(high.x, high.y, high.z);
+	const Vector3d actorLo(a->components), actorHi(b->components);
+	const auto rotation = inverse * actor.rotation;
+	Vector3d center = (actorLo + actorHi) * .5f;
+	rotation.transform(center);
+	const Vector3d delta = origin + center - (lo + hi) * .5f;
+	const Vector3d radius = (hi - lo) * .5f, actorRadius = (actorHi - actorLo) * .5f;
+	const Vector3d axes[] = {Vector3d(1, 0, 0), Vector3d(0, 1, 0), Vector3d(0, 0, 1)};
+	Vector3d local[] = {axes[0], axes[1], axes[2]};
+	for (auto &axis : local)
+		rotation.transform(axis);
+
+	// Separating axes of two oriented boxes are their face normals and
+	// the cross products of their edges. A zero cross product is harmless.
+	auto separated = [&](const Vector3d &axis) {
+		const float box = radius.x() * fabsf(axis.x()) + radius.y() * fabsf(axis.y()) + radius.z() * fabsf(axis.z());
+		const float body = actorRadius.x() * fabsf(local[0].dotProduct(axis)) +
+		                   actorRadius.y() * fabsf(local[1].dotProduct(axis)) +
+		                   actorRadius.z() * fabsf(local[2].dotProduct(axis));
+		return fabsf(delta.dotProduct(axis)) > box + body;
+	};
+	for (int i = 0; i < 3; ++i)
+		if (separated(axes[i]) || separated(local[i]))
+			return false;
+	for (const auto &axis : axes)
+		for (const auto &edge : local)
+			if (separated(Vector3d::crossProduct(axis, edge)))
+				return false;
+	return true;
 }
 
 bool ScriptScheduler::updateWorld(uint32 budget, Diagnostic &error) {
@@ -550,7 +711,7 @@ bool ScriptScheduler::updateWorld(uint32 budget, Diagnostic &error) {
 	// the guest call, and leave newly registered scenes to the dispatcher.
 	const uint count = _scenes.size();
 	for (uint s = 0; s < count; ++s) {
-		if (!_scenes[s].active || (!_scenes[s].world && !_scenes[s].prepared))
+		if (!_scenes[s].active || (!_scenes[s].world && !_scenes[s].animatedOverlay && !_scenes[s].prepared))
 			continue;
 		if (!prepareWorld(s, error))
 			return false;
@@ -563,11 +724,7 @@ bool ScriptScheduler::updateWorld(uint32 budget, Diagnostic &error) {
 			AgentPose trigger, target;
 			if (!worldPose(s, zone.agent, trigger, error) || !worldPose(s, zone.target, target, error))
 				return false;
-			Math::Vector3d position = target.position - trigger.position;
-			trigger.rotation.inverse().transform(position);
-			const bool inside = position.x() >= zone.low.x && position.x() <= zone.high.x &&
-			                    position.y() >= zone.low.y && position.y() <= zone.high.y &&
-			                    position.z() >= zone.low.z && position.z() <= zone.high.z;
+			const bool inside = zone.intersects(trigger, target, agentProperties(s, zone.target));
 			if (inside == zone.inside)
 				continue;
 			zone.inside = inside;
@@ -578,7 +735,8 @@ bool ScriptScheduler::updateWorld(uint32 budget, Diagnostic &error) {
 			event.kind = WorldEvent::kTrigger;
 			event.scene = s;
 			event.trigger = zone.agent;
-			event.target = zone.target;
+			if (zone.multipleTargets)
+				event.target = zone.target;
 			if (!callWorld(name, event, budget, error))
 				return false;
 		}

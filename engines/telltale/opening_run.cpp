@@ -43,7 +43,7 @@ const uint kInspectTray = kOpenTray + 128;
 const uint kCloseTray = kInspectTray + 344;
 const uint kInspectClosed = kCloseTray + 60;
 
-const uint kMaxRouteFrame = 60 * 1800;
+const uint kMaxRouteFrame = 60 * 3600;
 
 bool decimal(const Common::String &text, uint limit, uint &out) {
 	out = 0;

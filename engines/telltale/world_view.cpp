@@ -31,6 +31,8 @@
 namespace Telltale {
 namespace {
 
+const uint64 kExtentsMin = 0xa76c6eb8852c87f7ULL;
+const uint64 kExtentsMax = 0x7e6967217385a1e5ULL;
 const uint64 kFieldOfView = 0x284a26cda9e45d2dULL;
 const uint64 kGlobalScale = 0x5da54d14fd6ff2e8ULL;
 const uint64 kAxisScale = 0x8535a38d15763109ULL;
@@ -61,7 +63,8 @@ float scalar(const PropertySet *props, uint64 key, float fallback) {
 } // End of anonymous namespace
 
 bool WorldView::load(const ResourceStore &store, const ScriptScheduler &scheduler, uint scene, Diagnostic &error) {
-	if (scene >= scheduler.scenes().size() || !scheduler.scenes()[scene].active || !scheduler.scenes()[scene].world)
+	if (scene >= scheduler.scenes().size() || !scheduler.scenes()[scene].active ||
+	    (!scheduler.scenes()[scene].world && !scheduler.scenes()[scene].animatedOverlay))
 		return fail(error, "scene", "Expected a loaded world scene");
 	WorldView staged;
 	staged._scene = scene;
@@ -143,6 +146,28 @@ bool WorldView::updateActors(const ResourceStore &store, const ScriptScheduler &
 	return !rebound || _motion.sample(scheduler, error);
 }
 
+bool WorldView::SelectionBox::read(const PropertySet *props, bool rendered) {
+	const auto *use = get(props, Preferences::hash("Useable - Name", 14), PropertyValue::kString);
+	if (!use || use->string.empty())
+		use = get(props, Preferences::hash("Map Location - Script", 21), PropertyValue::kString);
+	const auto *lo = get(props, kExtentsMin, PropertyValue::kVector3);
+	const auto *hi = get(props, kExtentsMax, PropertyValue::kVector3);
+	if (!use || use->string.empty() || !lo || !hi)
+		return false;
+	low = Math::Vector3d(lo->components);
+	high = Math::Vector3d(hi->components);
+	// Invisible hotspots define their own use areas. For small pickups,
+	// the mesh can be only a few pixels thick. Use its authored box too
+	// if it fits inside the interaction radius. Larger meshes retain
+	// their silhouette so holes and neighbouring objects stay clickable.
+	if (!rendered)
+		return true;
+	const float radius = scalar(props, Preferences::hash("Walk Radius", 11), 0);
+	const Math::Vector3d corner(MAX(fabsf(low.x()), fabsf(high.x())), MAX(fabsf(low.y()), fabsf(high.y())),
+	                            MAX(fabsf(low.z()), fabsf(high.z())));
+	return radius > 0 && corner.dotProduct(corner) <= radius * radius;
+}
+
 bool WorldView::addActors(const ResourceStore &store, const ScriptScheduler &scheduler, uint first, Diagnostic &error) {
 	if (!_lights.load(scheduler, _scene, error))
 		return false;
@@ -152,7 +177,14 @@ bool WorldView::addActors(const ResourceStore &store, const ScriptScheduler &sch
 	for (uint i = first; i < records.size(); ++i) {
 		const auto *props = scheduler.agentProperties(_scene, i);
 		const auto *mesh = get(props, meshKey, PropertyValue::kD3DMeshHandle);
-		if (!mesh || mesh->string.empty())
+		const bool rendered = mesh && !mesh->string.empty();
+		SelectionBox box;
+		if (box.read(props, rendered)) {
+			box.name = records[i].name;
+			box.agent = i;
+			_boxes.push_back(box);
+		}
+		if (!rendered)
 			continue;
 
 		Actor actor;
@@ -249,7 +281,8 @@ bool WorldView::draw(const ResourceStore &store, const ScriptScheduler &schedule
 	const float nearPlane = scalar(props, 0xa78605bf8a5bb6d9ULL, .01f);
 	if (!renderer().begin(frame, clipRect, focal, nearPlane))
 		return fail(error, camName, "Invalid world viewport");
-	frame.fillRect(Common::Rect(frame.w, frame.h), frame.format.RGBToColor(0, 0, 0));
+	if (!world.animatedOverlay)
+		frame.fillRect(Common::Rect(frame.w, frame.h), frame.format.RGBToColor(0, 0, 0));
 	// Draw each layer's solid surfaces before its blended surfaces.
 	for (uint first = 0; first < _actors.size();) {
 		uint end = first + 1;
@@ -263,7 +296,47 @@ bool WorldView::draw(const ResourceStore &store, const ScriptScheduler &schedule
 		}
 		first = end;
 	}
+	if (!drawSelectionBoxes(scheduler, camera, error))
+		return false;
 	return renderer().finish() || fail(error, world.name, "World renderer failed to finish frame");
+}
+
+bool WorldView::drawSelectionBoxes(const ScriptScheduler &scheduler, const AgentPose &camera, Diagnostic &error) {
+	static const uint16 faces[] = {
+		0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5,
+		0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6,
+		0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3
+	};
+	if (!_boxes.empty() && _white.pixels.empty()) {
+		_white.width = _white.height = 1;
+		_white.pixels.resize(4, 255);
+	}
+	WorldPaint paint;
+	paint.pickOnly = true;
+	for (uint i = 0; i < _boxes.size(); ++i) {
+		const auto &box = _boxes[i];
+		if (!_motion.visible(box.agent, !scheduler.isAgentHidden(_scene, box.agent)) || !scheduler.agentSelectable(box.name, false))
+			continue;
+		AgentPose pose;
+		if (!scheduler.worldPose(_scene, box.agent, pose, error, &_motion))
+			return false;
+		const auto low = _motion.vector(box.agent, kExtentsMin, box.low);
+		const auto high = _motion.vector(box.agent, kExtentsMax, box.high);
+		const auto rotation = camera.rotation * pose.rotation;
+		Math::Vector3d origin = pose.position - camera.position;
+		camera.rotation.transform(origin);
+		_points.resize(8);
+		for (uint v = 0; v < 8; ++v) {
+			Math::Vector3d pos(v & 1 ? high.x() : low.x(), v & 2 ? high.y() : low.y(), v & 4 ? high.z() : low.z());
+			rotation.transform(pos);
+			pos += origin;
+			_points[v] = WorldPoint(pos.x(), pos.y(), pos.z(), 0, 0);
+		}
+		paint.actor = _actors.size() + i + 1;
+		if (!renderer().batch(_white, paint, _points, faces, ARRAYSIZE(faces)))
+			return fail(error, box.name, "Invalid selection box");
+	}
+	return true;
 }
 
 bool WorldView::drawShadow(const ResourceStore &store, const ScriptScheduler &scheduler, const Cinematic *clip,
@@ -314,8 +387,15 @@ bool WorldView::drawActor(const ResourceStore &store, const ScriptScheduler &sch
 			continue;
 		if (!transformed) {
 			AgentPose pose;
-			if (!scheduler.worldPose(_scene, actor.agent, pose, error, &_motion))
+			if (!scheduler.worldPose(_scene, actor.agent, pose, error, &_motion)) {
+				// As with flat display layers, an overlay effect attached
+				// to a closed inventory has no pose in this scene.
+				if (scheduler.scenes()[_scene].animatedOverlay && error.code == "agent_pose.external_parent") {
+					error.clear();
+					return true;
+				}
 				return false;
+			}
 			const float scale = _motion.scalar(actor.agent, kGlobalScale, actor.scale);
 			const auto axis = _motion.vector(actor.agent, kAxisScale, actor.axis) * scale;
 			Math::Vector3d translation = pose.position - camera.position;
@@ -403,6 +483,7 @@ bool WorldView::drawActor(const ResourceStore &store, const ScriptScheduler &sch
 		paint.testDepth = actor.testDepth;
 		paint.writeDepth = actor.testDepth && actor.writeDepth;
 		paint.glow = batch.glow;
+		paint.cullBack = !batch.twoSided;
 		paint.blend = WorldPaint::blendFor(mode);
 		paint.ignoreAlpha = mode == 0;
 		paint.alphaTest = mode == 3 ? 128 : 0;
@@ -423,7 +504,12 @@ bool WorldView::drawActor(const ResourceStore &store, const ScriptScheduler &sch
 
 Common::String WorldView::pick(int x, int y) const {
 	const uint actor = _accelerator ? _accelerator->pick(x, y) : _raster.pick(x, y);
-	return actor && actor <= _actors.size() ? _actors[actor - 1].name : Common::String();
+	if (!actor)
+		return Common::String();
+	if (actor <= _actors.size())
+		return _actors[actor - 1].name;
+	const uint box = actor - _actors.size() - 1;
+	return box < _boxes.size() ? _boxes[box].name : Common::String();
 }
 
 } // End of namespace Telltale

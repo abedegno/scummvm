@@ -54,26 +54,6 @@ bool languageId(const Common::String &stem, uint32 &id) {
 	return true;
 }
 
-bool subtitle(const Common::String &text, Common::String &out) {
-	// Stage directions and expression changes remain in the raw entry.
-	char close = 0;
-	for (char c : text) {
-		if (c == '[' || c == '{') {
-			if (close)
-				return false;
-			close = c == '[' ? ']' : '}';
-		} else if (c == ']' || c == '}') {
-			if (c != close)
-				return false;
-			close = 0;
-		} else if (!close) {
-			out += c;
-		}
-	}
-	out.trim();
-	return !close;
-}
-
 bool describe(const ResourceStore &store, const CinematicResource &resource, LanguageCatalog &catalog,
               CinematicCue &cue, Diagnostic &error) {
 	const Common::String &ref = resource.reference;
@@ -96,7 +76,7 @@ bool describe(const ResourceStore &store, const CinematicResource &resource, Lan
 	cue.languageFlags = entry->flags;
 	cue.speaker = entry->speaker;
 	cue.text = entry->text;
-	if (!subtitle(entry->text, cue.subtitle))
+	if (!entry->displayText(cue.subtitle))
 		return fail(error, ref, "Unbalanced language annotations");
 	cue.member = (entry->voice.empty() ? stem : entry->voice.substr(0, entry->voice.size() - 4)) + ".aud";
 	cue.animation = entry->animation.empty() ? stem + ".anm" : entry->animation;

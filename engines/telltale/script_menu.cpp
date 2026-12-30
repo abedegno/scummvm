@@ -222,9 +222,11 @@ int ScriptScheduler::playLoadedChore(State *state, bool wait) {
 
 int ScriptScheduler::chorePlayAndWait(State *state) {
 	ScriptScheduler &scheduler = owner(state);
-	if (lua_gettop(state) == 4) {
+	const bool legal = lua_type(state, 1) == LUA_TSTRING && lua_strlen(state, 1) == 8 &&
+	                   !memcmp(lua_tostring(state, 1), "ui_legal", 8);
+	if (lua_gettop(state) == 4 || (lua_gettop(state) == 1 && lua_type(state, 1) == LUA_TSTRING && !legal)) {
 		chorePlay(state);
-		// The four-argument agent form never exposes its controller to Lua.
+		// A blocking call never exposes its controller to Lua.
 		scheduler._controllers.back().privateWait = true;
 		lua_replace(state, 1);
 		lua_settop(state, 1);
@@ -232,13 +234,11 @@ int ScriptScheduler::chorePlayAndWait(State *state) {
 	}
 	if (lua_gettop(state) != 1 || !scheduler._resources)
 		return luaL_error(state, "ChorePlayAndWait expects a single chore and mounted resources");
-	const bool legal = lua_type(state, 1) == LUA_TSTRING && lua_strlen(state, 1) == 8 &&
-	                   !memcmp(lua_tostring(state, 1), "ui_legal", 8);
 	const auto *source = lua_istable(state, 1) ? propertyHandle(state, 1) : nullptr;
 	if (!source && lua_istable(state, 1))
 		return playLoadedChore(state, true);
 	if (!legal && (!scheduler.activeChoreHandle(source) || !Internal::isAsciiResourceName(source->string)))
-		return luaL_error(state, "ChorePlayAndWait expects ui_legal or an active Chore property");
+		return luaL_error(state, "ChorePlayAndWait expects a chore name or an active Chore property");
 	if (source && scheduler._scenes[scheduler.propertyOwner(source)->scene].name != "ui_menu") {
 		playTimeline(state);
 		lua_replace(state, 1);

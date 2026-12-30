@@ -105,9 +105,13 @@ public:
 		return p && !memcmp(p, value, n);
 	}
 
-	bool flag() {
+	bool flag(bool *value = nullptr) {
 		const byte *p = take(1);
-		return p && (*p == '0' || *p == '1');
+		if (!p || (*p != '0' && *p != '1'))
+			return false;
+		if (value)
+			*value = *p == '1';
+		return true;
 	}
 
 	bool name(Common::String &name, const char *suffix, bool optional = false) {
@@ -168,7 +172,7 @@ bool readMaterial(Cursor &c, WorldBatch &batch, bool alternate) {
 			return false;
 	float v;
 	if (!c.tag("1") || !c.word(0) || !c.word(3 * batch.triangleCount) ||
-	    !c.flag() || !c.flag() || !c.number(v, 16) || !c.tag("0") ||
+	    !c.flag(&batch.twoSided) || !c.flag() || !c.number(v, 16) || !c.tag("0") ||
 	    !c.name(batch.textures[7], ".d3dtx", true))
 		return false;
 

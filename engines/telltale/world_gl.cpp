@@ -250,8 +250,13 @@ void WorldGL::draw(Pass pass) {
 	for (const auto &item : _batches) {
 		const auto &paint = item.paint;
 		// Transparent decoration never erases a selectable surface behind it.
-		if ((picking && !paint.actor && !paint.writeDepth) || (pass == kGlow && !paint.glow))
+		if ((!picking && paint.pickOnly) || (picking && !paint.actor && !paint.writeDepth) ||
+		    (pass == kGlow && !paint.glow))
 			continue;
+		if (paint.cullBack)
+			glEnable(GL_CULL_FACE);
+		else
+			glDisable(GL_CULL_FACE);
 		glDepthFunc(paint.testDepth ? GL_LEQUAL : GL_ALWAYS);
 		glDepthMask(pass != kGlow && paint.writeDepth ? GL_TRUE : GL_FALSE);
 		if (picking) {
@@ -284,7 +289,8 @@ bool WorldGL::finish() {
 	glBindFramebuffer(GL_FRAMEBUFFER, _fbo);
 	const int w = _viewport.width(), h = _viewport.height();
 	glViewport(_viewport.left, _viewport.top, w, h);
-	glDisable(GL_CULL_FACE);
+	// The inverted readback projection preserves clockwise front faces.
+	glFrontFace(GL_CW);
 	glDisable(GL_DITHER);
 	glDisable(GL_SCISSOR_TEST);
 	glEnable(GL_DEPTH_TEST);
@@ -309,6 +315,8 @@ bool WorldGL::finish() {
 		glReadPixels(_viewport.left, _viewport.top, w, h, GL_RGBA, GL_UNSIGNED_BYTE, _glowMask.data());
 	}
 	_scene.unbind();
+	glDisable(GL_CULL_FACE);
+	glFrontFace(GL_CCW);
 	glDisable(GL_DEPTH_TEST);
 	glDisable(GL_BLEND);
 	glBindFramebuffer(GL_FRAMEBUFFER, previous);

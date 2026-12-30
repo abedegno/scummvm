@@ -54,6 +54,11 @@ struct WorldMotionTestAccess {
 		return motion.add(0, clip, 0, 0, 1, 0, 1, error);
 	}
 
+	static bool usesBounds(const PropertySet &props, bool rendered) {
+		WorldView::SelectionBox box;
+		return box.read(&props, rendered);
+	}
+
 	static bool hold(const CinematicResource &resource, float time, float length) {
 		return WorldMotion::holdIdlePose(resource, time, length);
 	}
@@ -98,6 +103,17 @@ struct WorldMotionTestAccess {
 		if (!add(motion, clip, 1, 1, 1, 0) || !lights.sample(scheduler, motion, camera, error))
 			return -1;
 		return lights._groups[0].ambient.x();
+	}
+
+	static bool sampleVoice(const char *mesh) {
+		WorldMotion motion;
+		motion._agents.resize(1);
+		motion._agents[0].mesh = mesh;
+		PropertySet props;
+		CinematicCue cue;
+		cue.target = "offstage";
+		Diagnostic error;
+		return motion.speak(0, props, cue, error);
 	}
 
 	static bool apply(WorldMotion &motion) {
@@ -146,6 +162,33 @@ class TelltaleWorldMotionTestSuite : public CxxTest::TestSuite {
 	};
 
 public:
+	void testSmallPropUsesItsInteractionBoxWithoutCoveringLargeMeshes() {
+		using namespace Telltale;
+		PropertySet props;
+		auto &name = props.entries[Preferences::hash("Useable - Name", 14)];
+		name.type = PropertyValue::kString;
+		name.string = "key";
+		TS_ASSERT(!WorldMotionTestAccess::usesBounds(props, false));
+		props.entries[Preferences::hash("Extents Min", 11)].type = PropertyValue::kVector3;
+		const uint64 extent = Preferences::hash("Extents Max", 11);
+		props.entries[extent].type = PropertyValue::kVector3;
+		props.entries[extent].components[2] = .25f;
+		TS_ASSERT(WorldMotionTestAccess::usesBounds(props, false));
+		TS_ASSERT(!WorldMotionTestAccess::usesBounds(props, true));
+		auto &radius = props.entries[Preferences::hash("Walk Radius", 11)];
+		radius.type = PropertyValue::kFloat;
+		radius.components[0] = .5f;
+		TS_ASSERT(WorldMotionTestAccess::usesBounds(props, true));
+		props.entries[extent].components[2] = 2;
+		TS_ASSERT(!WorldMotionTestAccess::usesBounds(props, true));
+		TS_ASSERT(WorldMotionTestAccess::usesBounds(props, false));
+	}
+
+	void testOffstageVoiceNeedsNoMouthRig() {
+		TS_ASSERT(Telltale::WorldMotionTestAccess::sampleVoice(""));
+		TS_ASSERT(!Telltale::WorldMotionTestAccess::sampleVoice("actor.d3dmesh"));
+	}
+
 	void testAbsentNestedClipsDoNotInterruptOtherTracksOrMaskInvalidNames() {
 		using namespace Telltale;
 		ResourceStore store;
@@ -282,6 +325,36 @@ public:
 		base.weights.clear();
 		weight.keys[1].value.components[0] = .4f;
 		TS_ASSERT(!WorldMotionTestAccess::hold(base, 0, 8));
+	}
+
+	void testFullBodyIdleHoldsItsLastPoseUntilTheChoreLoops() {
+		using namespace Telltale;
+		CinematicResource base;
+		base.type = CinematicResource::kAnimation;
+		base.priority = 1;
+		base.duration = .25f;
+		base.intervals.emplace_back();
+		auto &span = base.intervals.back();
+		span.start = 0;
+		span.end = base.duration;
+		span.looping = false;
+		base.channels.emplace_back();
+		auto &weight = base.channels.back();
+		weight.property = 0x9bd341586e7fb5f6ULL;
+		weight.keys.emplace_back();
+		weight.keys.back().value.components[0] = 1;
+		TS_ASSERT(!WorldMotionTestAccess::hold(base, .1f, 1));
+		TS_ASSERT(WorldMotionTestAccess::hold(base, .25f, 1));
+		TS_ASSERT(WorldMotionTestAccess::hold(base, .9f, 1));
+		TS_ASSERT(!WorldMotionTestAccess::hold(base, 1, 1));
+		span.start = .1f;
+		TS_ASSERT(!WorldMotionTestAccess::hold(base, .9f, 1));
+		span.start = 0;
+		span.end = .2f;
+		TS_ASSERT(!WorldMotionTestAccess::hold(base, .9f, 1));
+		span.end = base.duration;
+		weight.keys.back().value.components[0] = 0;
+		TS_ASSERT(!WorldMotionTestAccess::hold(base, .9f, 1));
 	}
 
 	void testBlockingReleasesToIdleAtZeroContribution() {

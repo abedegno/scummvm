@@ -57,6 +57,13 @@ private:
 		Common::Array<Common::String> groups;
 	};
 
+	struct SelectionBox {
+		Common::String name;
+		uint agent;
+		Math::Vector3d low, high;
+		bool read(const PropertySet *props, bool rendered);
+	};
+
 	void orderActors();
 	bool selectMesh(const ResourceStore &store, Actor &actor, const PropertySet *props, const Common::String &name, Diagnostic &error);
 	bool updateActors(const ResourceStore &store, const ScriptScheduler &scheduler, Diagnostic &error);
@@ -64,6 +71,7 @@ private:
 	const RGBAImage *texture(const ResourceStore &store, const Common::String &name, Diagnostic &error);
 	bool drawActor(const ResourceStore &store, const ScriptScheduler &scheduler, const Cinematic *clip, float seconds,
 	               const AgentPose &camera, uint index, bool transparent, Diagnostic &error);
+	bool drawSelectionBoxes(const ScriptScheduler &scheduler, const AgentPose &camera, Diagnostic &error);
 	bool drawShadow(const ResourceStore &store, const ScriptScheduler &scheduler, const Cinematic *clip,
 	                float seconds, const AgentPose &camera, const Actor &actor, float alpha, Diagnostic &error);
 	uint _scene = 0;
@@ -83,6 +91,8 @@ private:
 	WorldRenderer &renderer() { return _accelerator ? *_accelerator : _raster; }
 	Common::Array<WorldPoint> _points;
 	Common::Array<Actor> _actors;
+	Common::Array<SelectionBox> _boxes;
+	RGBAImage _white;
 	Common::Array<WorldMesh> _meshes;
 	Common::HashMap<Common::String, RGBAImage, Common::IgnoreCase_Hash, Common::IgnoreCase_EqualTo> _images;
 };

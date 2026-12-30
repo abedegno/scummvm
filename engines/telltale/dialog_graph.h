@@ -60,7 +60,7 @@ struct DialogBranch : DialogNode {
 struct DialogItem : DialogNode {
 	Common::String playbackEndScript(const Common::String &filename) const;
 
-	Common::String name, cancelChore, destination;
+	Common::String name, backgroundChore, destination;
 	uint32 displayId = 0, transition = 0;
 	Common::Array<uint32> exchangeIds;
 	uint32 mode = 0;
@@ -77,7 +77,7 @@ struct DialogExchange : DialogNode {
 struct DialogPlan {
 	uint32 itemId = 0, exchangeId = 0;
 	uint64 symbol = 0;
-	Common::String cancelChore, beginScript, endScript, chore;
+	Common::String backgroundChore, beginScript, endScript, chore;
 	Common::String exchangeBegin, exchangeEnd, destination;
 	uint32 displayId = 0, transition = 0;
 	Common::Array<DialogProperty> actions;

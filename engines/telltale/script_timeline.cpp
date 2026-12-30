@@ -35,9 +35,10 @@ const uint64 kContribution = 0x9bd341586e7fb5f6ULL;
 const uint64 kPosition = 0xa1fb3b4404d8c439ULL;
 const uint64 kRotation = 0x53f29be330d2d613ULL;
 const uint64 kTriggerEnabled = 0xc29a3430ddc312eaULL;
-const uint64 kVisible = 0x9c3c5c9dcb9e790eULL;
 
 } // End of anonymous namespace
+
+const uint64 ScriptScheduler::kActionVisible;
 
 bool ScriptScheduler::bindTimeline(Timeline &timeline, const ChoreDefinition &chore, Diagnostic &error, AgentObject *replacement) {
 	Timeline staged;
@@ -350,6 +351,48 @@ bool ScriptScheduler::notifyTimeline(uint32 budget, Diagnostic &error) {
 	return true;
 }
 
+static void sampleBlocking(const Cinematic &clip, const Common::String &name, float seconds,
+                           SceneInlineVector &position, SceneInlineQuaternion &rotation) {
+	// Keep the underlying pose when the blocking track releases an actor.
+	// Partial transforms are composed with the other motion layers at draw time.
+	MenuValue value;
+	if (clip.sample(name, kContribution, seconds, value) && value.components[0] < 1)
+		return;
+	const float *v = value.components;
+	if (clip.sample(name, kPosition, seconds, value)) {
+		position.x = v[0];
+		position.y = v[1];
+		position.z = v[2];
+	}
+	if (clip.sample(name, kRotation, seconds, value)) {
+		rotation.x = v[0];
+		rotation.y = v[1];
+		rotation.z = v[2];
+		rotation.w = v[3];
+	}
+}
+
+bool ScriptScheduler::applyDialogBlocking(uint scene, const Cinematic &clip, Diagnostic &error) {
+	// A dialog item can stage several actors even if the exchange only
+	// animates one of them. Establish their starting poses once, before
+	// the exchange takes over. Props attached to joints are drawn separately.
+	for (const auto &target : clip.targets()) {
+		uint owner, agent;
+		const auto &name = target.name;
+		if (!target.parent.empty() || !target.joint.empty() ||
+		    !activeAgent(name.c_str(), name.size(), owner, agent) || owner != scene)
+			continue;
+		MenuValue value;
+		if (!clip.sample(name, kPosition, 0, value) && !clip.sample(name, kRotation, 0, value))
+			continue;
+		auto &object = *agentObject(scene, agent);
+		if (!initPosition(object, error))
+			return false;
+		sampleBlocking(clip, name, 0, object.localPosition, object.localRotation);
+	}
+	return true;
+}
+
 void ScriptScheduler::sampleTimeline(Timeline &timeline, float seconds) {
 	const float previous = timeline.lastSample;
 	timeline.lastSample = seconds;
@@ -371,7 +414,6 @@ void ScriptScheduler::sampleTimeline(Timeline &timeline, float seconds) {
 			}
 		}
 		MenuValue value;
-		const float *v = value.components;
 		auto sampleFlag = [&](uint64 key) {
 			if (timeline.clip.sample(name, key, seconds, value) && value.type == MenuValue::kBool)
 				queueTimelineProperty(object, key, value);
@@ -413,27 +455,13 @@ void ScriptScheduler::sampleTimeline(Timeline &timeline, float seconds) {
 				}
 			}
 		}
-		if (timeline.clip.sample(name, kVisible, seconds, value)) {
+		if (timeline.clip.sample(name, kActionVisible, seconds, value)) {
 			object.hidden = !value.boolean;
 			auto &scene = _scenes[object.scene];
 			if (name.equalsIgnoreCase(scene.definition.filename))
 				scene.hidden = object.hidden;
 		}
-		// Keep the underlying pose when the blocking track releases an actor.
-		// Partial transforms are composed with the other motion layers at draw time.
-		if (timeline.clip.sample(name, kContribution, seconds, value) && value.components[0] < 1)
-			continue;
-		if (timeline.clip.sample(name, kPosition, seconds, value)) {
-			object.localPosition.x = v[0];
-			object.localPosition.y = v[1];
-			object.localPosition.z = v[2];
-		}
-		if (timeline.clip.sample(name, kRotation, seconds, value)) {
-			object.localRotation.x = v[0];
-			object.localRotation.y = v[1];
-			object.localRotation.z = v[2];
-			object.localRotation.w = v[3];
-		}
+		sampleBlocking(timeline.clip, name, seconds, object.localPosition, object.localRotation);
 	}
 	++_animationRevision;
 }
@@ -539,12 +567,16 @@ int ScriptScheduler::playTimeline(State *state, int priority, AgentObject *repla
 		if (!name.empty() && !name.hasSuffixIgnoreCase(".chore"))
 			name += ".chore";
 		if (!(name.empty() ? loadedChore(state, chore) : scheduler.readChore(name, chore, error)) ||
-				!scheduler.bindTimeline(timeline, chore, error, replacement) || timeline.bindings.empty()) {
+				!scheduler.bindTimeline(timeline, chore, error, replacement)) {
 			Common::sprintf_s(message, "ChorePlay: %s: %s: %s", name.empty() ? chore.filename.c_str() : name.c_str(), error.code.c_str(), error.detail.c_str());
+		} else if (timeline.bindings.empty() && (!source || !timeline.clip.targets().empty())) {
+			Common::sprintf_s(message, "ChorePlay: %s has no active target", chore.filename.c_str());
 		} else if (chore.bytes.size() > scheduler._controllerByteLimit ||
 				scheduler._controllerRetainedBytes > scheduler._controllerByteLimit - chore.bytes.size()) {
 			Common::strlcpy(message, "ChorePlay retained chore byte limit exceeded", sizeof(message));
 		} else {
+			// Empty layout chores still have a duration. Their property
+			// owner supplies the clock without a target binding.
 			const AgentObject *actor = replacement ? replacement :
 			                           source ? scheduler.propertyOwner(source) : timeline.bindings.front().object;
 			scheduler._controllers.emplace_back();

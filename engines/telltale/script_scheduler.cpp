@@ -87,6 +87,11 @@ bool ScriptScheduler::restart(Diagnostic &error) {
 				logic[agent.name] = Common::move(object.properties);
 		}
 	}
+	if (scene.empty()) {
+		_dialogHistory.clear();
+		_worldActions.clear();
+		_worldActionCount = 0;
+	}
 	resetEnvironment();
 	_logicScene = Common::move(scene);
 	_logicState = Common::move(logic);
@@ -95,6 +100,9 @@ bool ScriptScheduler::restart(Diagnostic &error) {
 
 void ScriptScheduler::reset() {
 	resetEnvironment();
+	_dialogHistory.clear();
+	_worldActions.clear();
+	_worldActionCount = 0;
 	_globalPropertySets.clear();
 	_savedPreferences.clear();
 	_savedArrays.clear();
@@ -350,7 +358,7 @@ int ScriptScheduler::install(State *state) {
 	}
 	const luaL_reg controllerBindings[] = {{"ChorePlay", chorePlay}, {"ControllerGetLength", controllerGetLength},
 		{"ControllerSetTime", controllerSetTime}, {"ControllerIsPlaying", controllerIsPlaying},
-		{"ControllerStop", controllerStop}, {"ControllerKill", controllerStop}, {"ControllerWait", controllerWait},
+		{"ControllerStop", controllerStop}, {"ControllerKill", controllerKill}, {"ControllerWait", controllerWait},
 		{"PlayAnimation", playAnimation}, {"ControllerGetTime", controllerGetTime},
 		{"ControllerGetContribution", controllerGetContribution}, {"ControllerFadeTo", controllerFadeTo}};
 	for (const auto &binding : controllerBindings) {
@@ -1344,10 +1352,12 @@ int ScriptScheduler::activeSceneIndex(State *state, int index) const {
 	if (type == LUA_TSTRING) {
 		const size_t length = lua_strlen(state, index);
 		const char *name = lua_tostring(state, index);
+		auto matches = [&](const Common::String &value) {
+			return length && value.size() == length && !scumm_strnicmp(value.c_str(), name, length);
+		};
 		for (uint i = 0; i < _scenes.size(); ++i) {
 			const auto &scene = _scenes[i];
-			if (scene.active && !scene.definition.filename.empty() && scene.name.size() == length &&
-					!memcmp(scene.name.c_str(), name, length))
+			if (scene.active && !scene.definition.filename.empty() && (matches(scene.name) || matches(scene.definition.filename)))
 				return i;
 		}
 	} else if (type == LUA_TTABLE) {
@@ -1409,19 +1419,8 @@ int ScriptScheduler::sceneIsActive(State *state) {
 	auto &scheduler = owner(state);
 	if (lua_gettop(state) != 1 || (lua_type(state, 1) != LUA_TSTRING && !lua_istable(state, 1)))
 		return luaL_error(state, "SceneIsActive expects one scene name or handle");
-	bool active = scheduler.activeSceneIndex(state) >= 0;
-	if (!active && lua_type(state, 1) == LUA_TSTRING) {
-		// Episode startup waits on the filename, while SceneAdd uses the stem.
-		const char *name = lua_tostring(state, 1);
-		const size_t length = lua_strlen(state, 1);
-		for (const auto &scene : scheduler._scenes) {
-			if (scene.active && length && scene.definition.filename.size() == length &&
-					!memcmp(scene.definition.filename.c_str(), name, length)) {
-				active = true;
-				break;
-			}
-		}
-	} else if (!active) {
+	const bool active = scheduler.activeSceneIndex(state) >= 0;
+	if (!active && lua_istable(state, 1)) {
 		return luaL_error(state, "Invalid active scene handle");
 	}
 	lua_pushboolean(state, active);
@@ -1476,8 +1475,23 @@ bool ScriptScheduler::registerScene(const Common::String &name, const Common::St
 
 bool ScriptScheduler::activateScene(const Common::String &name, Diagnostic &error) {
 	error.clear();
-	for (auto &scene : _scenes) {
+	for (uint i = 0; i < _scenes.size(); ++i) {
+		auto &scene = _scenes[i];
 		if (scene.name == name && !scene.removed) {
+			// SceneAdd can bring up another navigable scene over the
+			// current one, complete with its own camera and path agent.
+			if (!scene.world && !scene.definition.filename.empty()) {
+				const auto *boxes = walkBoxesHandle(i);
+				scene.world = boxes && !boxes->string.empty();
+				// Composite displays can contain a full character rig in
+				// front of the underlying scene, without a walk mesh.
+				if (!scene.world && scene.name == "ui_examine") {
+					for (const auto &actor : scene.definition.agents)
+						for (const auto &file : actor.propertyResources)
+							if (file.equalsIgnoreCase("module_skeleton.prop"))
+								scene.animatedOverlay = true;
+				}
+			}
 			scene.active = true;
 			return true;
 		}
@@ -1538,15 +1552,15 @@ static bool initiallyHidden(const ScriptScheduler::SceneRegistration &registrati
 }
 
 ScriptScheduler::AgentObject *ScriptScheduler::agentObject(uint scene, uint agent) {
-	for (auto &object : _agentObjects) {
-		if (object.scene == scene && object.agent == agent)
-			return &object;
-	}
+	auto &slot = agentSlot(scene, agent);
+	if (slot.object)
+		return slot.object;
 	_agentObjects.emplace_back();
 	auto &object = _agentObjects.back();
 	object.scene = scene;
 	object.agent = agent;
 	object.hidden = initiallyHidden(_scenes[scene], agent);
+	slot.object = &object;
 	return &object;
 }
 
@@ -1611,12 +1625,10 @@ int ScriptScheduler::agentFind(State *state) {
 }
 
 int ScriptScheduler::agentGetName(State *state) {
-	if (lua_gettop(state) != 1 || !lua_istable(state, 1))
-		return luaL_error(state, "AgentGetName expects one agent handle");
 	auto &scheduler = owner(state);
-	auto *object = scheduler.rootedAgentObject(state, false);
+	auto *object = lua_gettop(state) == 1 ? scheduler.argumentAgent(state) : nullptr;
 	if (!object)
-		return luaL_error(state, "Invalid active AgentGetName handle");
+		return luaL_error(state, "AgentGetName expects one active agent");
 	const auto &name = scheduler._scenes[object->scene].definition.agents[object->agent].name;
 	lua_pushlstring(state, name.c_str(), name.size());
 	return 1;
@@ -1996,8 +2008,10 @@ int ScriptScheduler::agentCreate(State *state) {
 			status = lua_pcall(state, 1, 1, 0);
 			if (status)
 				scheduler._agentObjects.pop_back();
-			else
+			else {
 				agents.push_back(Common::move(record));
+				scheduler.agentSlot(scene, object.agent).object = &object;
+			}
 		}
 	}
 	if (status)
@@ -2519,9 +2533,9 @@ int ScriptScheduler::agentSetSelectable(State *state) {
 
 int ScriptScheduler::agentHide(State *state) {
 	const int arguments = lua_gettop(state);
-	if ((arguments != 2 && arguments != 3) ||
-	    lua_type(state, 2) != LUA_TBOOLEAN || (arguments == 3 && lua_type(state, 3) != LUA_TBOOLEAN))
-		return luaL_error(state, "AgentHide expects an agent, a boolean and an optional boolean");
+	if (arguments < 1 || arguments > 3 || (arguments >= 2 && lua_type(state, 2) != LUA_TBOOLEAN) ||
+	    (arguments == 3 && lua_type(state, 3) != LUA_TBOOLEAN))
+		return luaL_error(state, "AgentHide expects an agent and up to two optional booleans");
 	auto &scheduler = owner(state);
 	auto *object = scheduler.argumentAgent(state);
 	if (!object)
@@ -2619,7 +2633,7 @@ int ScriptScheduler::agentHide(State *state) {
 			return luaL_error(state, "%s", message);
 		return 0;
 	}
-	object->hidden = lua_toboolean(state, 2);
+	object->hidden = arguments == 1 || lua_toboolean(state, 2);
 	return 0;
 }
 
@@ -2650,13 +2664,9 @@ bool ScriptScheduler::loadProperties(AgentObject &object) {
 	return false;
 }
 
-bool ScriptScheduler::resolveProperties(AgentObject &object, Diagnostic &error) {
-	if (object.loaded)
-		return true;
-	const auto &agent = _scenes[object.scene].definition.agents[object.agent];
+bool ScriptScheduler::authoredProperties(const SceneAgent &agent, PropertySet &staged, Diagnostic &error) {
 	if (agent.propertyResources.empty())
 		return false;
-	PropertySet staged;
 	for (const auto &filename : agent.propertyResources) {
 		auto *file = loadPropertyFile(filename, error);
 		if (!file)
@@ -2690,6 +2700,16 @@ bool ScriptScheduler::resolveProperties(AgentObject &object, Diagnostic &error) 
 	// discards the script's local change and reveals this value again.
 	for (const auto &entry : overrides.entries)
 		staged.entries[entry._key] = entry._value;
+	return true;
+}
+
+bool ScriptScheduler::resolveProperties(AgentObject &object, Diagnostic &error) {
+	if (object.loaded)
+		return true;
+	const auto &agent = _scenes[object.scene].definition.agents[object.agent];
+	PropertySet staged;
+	if (!authoredProperties(agent, staged, error))
+		return false;
 	object.propertyDefaults = staged;
 	if (_scenes[object.scene].name == _logicScene && _logicState.contains(agent.name)) {
 		const auto &saved = _logicState[agent.name];
@@ -2698,6 +2718,21 @@ bool ScriptScheduler::resolveProperties(AgentObject &object, Diagnostic &error) 
 			if (current != staged.entries.end() && current->_value.type == entry._value.type) {
 				current->_value = entry._value;
 				object.overrides[entry._key] = true;
+			}
+		}
+	}
+	const auto world = _worldActions.find(_scenes[object.scene].definition.filename);
+	if (!agent.created && world != _worldActions.end()) {
+		const auto saved = world->_value.find(agent.name);
+		if (saved != world->_value.end()) {
+			for (const auto &entry : saved->_value.entries) {
+				if (entry._key == kActionVisible) {
+					object.hidden = !entry._value.integer;
+				} else {
+					auto current = staged.entries.find(entry._key);
+					if (current != staged.entries.end() && current->_value.type == entry._value.type)
+						current->_value = entry._value;
+				}
 			}
 		}
 	}
@@ -2824,13 +2859,14 @@ int ScriptScheduler::chorePlay(State *state) {
 		return playTimeline(state);
 	if (lua_gettop(state) == 1 && lua_istable(state, 1))
 		return propertyHandle(state, 1) ? playTimeline(state) : playLoadedChore(state, false);
-	if (lua_gettop(state) != 4 || !lua_istable(state, 1) || lua_type(state, 2) != LUA_TNUMBER ||
+	const bool named = lua_type(state, 1) == LUA_TSTRING;
+	if (lua_gettop(state) != 4 || (!named && !lua_istable(state, 1)) || lua_type(state, 2) != LUA_TNUMBER ||
 			lua_tonumber(state, 2) != 100 || lua_type(state, 3) != LUA_TSTRING ||
 			lua_strlen(state, 3) != 7 || memcmp(lua_tostring(state, 3), "default", 7) ||
 			lua_type(state, 4) != LUA_TSTRING)
-		return luaL_error(state, "ChorePlay expects chore handle, priority 100, default agent and target name");
+		return luaL_error(state, "ChorePlay expects chore name or handle, priority 100, default agent and target name");
 	auto &scheduler = owner(state);
-	const PropertyValue *source = propertyHandle(state, 1);
+	const PropertyValue *source = named ? nullptr : propertyHandle(state, 1);
 	uint targetScene, targetAgent;
 	if (!scheduler.activeAgent(lua_tostring(state, 4), lua_strlen(state, 4), targetScene, targetAgent))
 		return luaL_error(state, "ChorePlay target agent is not active");
@@ -2933,6 +2969,13 @@ int ScriptScheduler::controllerWait(State *state) {
 	return lua_yield(state, 0);
 }
 
+int ScriptScheduler::controllerKill(State *state) {
+	// Scene cleanup also visits optional controllers that were never started.
+	if (lua_gettop(state) == 1 && lua_isnil(state, 1))
+		return 0;
+	return controllerStop(state);
+}
+
 int ScriptScheduler::controllerStop(State *state) {
 	if (auto *track = lua_gettop(state) == 1 ? owner(state).soundController(state) : nullptr) {
 		track->fade(0, 0, SoundPlayback::kStop);
@@ -2983,9 +3026,11 @@ int ScriptScheduler::controllerSetTime(State *state) {
 	if (!controller)
 		return luaL_error(state, "Invalid ControllerSetTime handle");
 	const double time = lua_tonumber(state, 2);
-	if (!(time >= 0 && time <= controller->length))
-		return luaL_error(state, "ControllerSetTime time exceeds chore length");
-	controller->time = static_cast<float>(time);
+	if (!(time >= 0 && time <= FLT_MAX))
+		return luaL_error(state, "Invalid chore controller time");
+	// Reversing an in-progress transition seeks by the remaining time
+	// of the old chore. The reverse chore can be shorter.
+	controller->time = MIN(controller->length, static_cast<float>(time));
 	if (auto *dialog = owner(state).dialogById(controller->dialogId)) {
 		dialog->elapsed = controller->time;
 		owner(state).sampleTimeline(dialog->timeline, dialog->elapsed);
@@ -3521,9 +3566,9 @@ int ScriptScheduler::agentPropertyWrite(State *state) {
 		return notifyAgentProperty(state, key);
 	}
 	if (value && value->type == PropertyValue::kString) {
-		// Numeric slot numbers and quality levels are assigned directly
-		// to text agents. Use the guest VM's own number formatting.
-		if (key == Preferences::hash("Text String", 11) && lua_type(state, 3) == LUA_TNUMBER)
+		// Scripts also start string lists by assigning a single numeric
+		// entry. Use the same formatting as subsequent Lua concatenation.
+		if (lua_type(state, 3) == LUA_TNUMBER)
 			lua_tostring(state, 3);
 		if (lua_type(state, 3) != LUA_TSTRING || lua_strlen(state, 3) > 4096)
 			return luaL_error(state, "Invalid string agent property");
@@ -4037,16 +4082,16 @@ ScriptResult ScriptScheduler::startCallback(const Common::String &name, const In
 		}
 		++count;
 	} else if (world) {
-		const int args = world->kind == WorldEvent::kTrigger || world->kind == WorldEvent::kProperty ? 2 : 1;
+		const int base = lua_gettop(state);
 		lua_pushlightuserdata(state, &worldFactoryKey);
 		lua_rawget(state, LUA_REGISTRYINDEX);
 		lua_pushlightuserdata(state, const_cast<WorldEvent *>(world));
-		if (lua_pcall(state, 1, args, 0)) {
+		if (lua_pcall(state, 1, LUA_MULTRET, 0)) {
 			lua_settop(state, top);
 			fail(name, "scheduler.world", "Could not construct scene callback arguments");
 			return finish(ScriptStatus::RuntimeError);
 		}
-		count += args;
+		count += lua_gettop(state) - base;
 	}
 	if (luaD_reserveResumeSpace(task->thread, count)) {
 		lua_settop(state, top);

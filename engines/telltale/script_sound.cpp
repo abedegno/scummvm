@@ -23,6 +23,8 @@
 #include "telltale/lua50/lauxlib.h"
 #include "telltale/lua50/lstate.h"
 
+#include <float.h>
+
 namespace Telltale {
 using namespace Lua50;
 
@@ -53,6 +55,18 @@ ScriptScheduler::AudioLevels ScriptScheduler::audioLevels() const {
 	levels.ambient = master * get("Volume Ambient") * get("Audio Mix Ambient");
 	levels.effects = master * get("Volume Sound") * get("Audio Mix Sound");
 	levels.voice = master * get("Volume Voice") * get("Audio Mix Voice");
+	return levels;
+}
+
+ScriptScheduler::AudioLevels ScriptScheduler::mixerLevels() const {
+	// Leave about 2 dB of headroom for overlapping speech, ambience and
+	// effects. Scripted sounds and chore cues use the same gains.
+	const float headroom = .8f;
+	AudioLevels levels = audioLevels();
+	levels.music *= headroom;
+	levels.ambient *= headroom;
+	levels.effects *= headroom * .42f;
+	levels.voice *= headroom * (2.f / 3);
 	return levels;
 }
 
@@ -199,9 +213,13 @@ int ScriptScheduler::soundPlay(State *state) {
 	const bool wait = !strcmp(lua_tostring(state, lua_upvalueindex(2)), "SoundPlayAndWait");
 	if (wait && !owner(state)._active)
 		return luaL_error(state, "SoundPlayAndWait expects a running task");
-	if ((count != 1 && count != 2) || (count == 2 && lua_type(state, 2) != LUA_TNUMBER))
-		return luaL_error(state, "SoundPlay expects a sound and optional volume");
 	auto &scheduler = owner(state);
+	if (!scheduler._resources || count < 1 || count > (wait ? 2 : 3) || (count >= 2 && lua_type(state, 2) != LUA_TNUMBER))
+		return luaL_error(state, "SoundPlay expects a sound and optional volume");
+	// The jungle uses a third numeric argument on its initial door cues.
+	// Its effect on playback has yet to be established.
+	if (count == 3 && (lua_type(state, 3) != LUA_TNUMBER || !(fabs(lua_tonumber(state, 3)) <= FLT_MAX)))
+		return luaL_error(state, "Invalid third sound argument");
 	const PropertyValue *resource = nullptr;
 	if (lua_istable(state, 1)) {
 		resource = propertyHandle(state, 1);

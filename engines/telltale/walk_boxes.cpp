@@ -478,6 +478,54 @@ bool WalkBoxes::raycast(const Vector &origin, const Vector &direction, WalkHit &
 	return query(*this, kRay, origin, direction, out);
 }
 
+bool WalkBoxes::clickPosition(const Vector &origin, const Vector &direction, WalkHit &out) const {
+	if (raycast(origin, direction, out))
+		return true;
+	if (!bounded(origin, 1048576) || !bounded(direction, 1048576))
+		return false;
+
+	// The cursor can hit a location icon beyond the edge of a map path.
+	// Minimize the angle to the ray so distant paths remain selectable.
+	const Point eye(origin), ray(direction);
+	double best = 0;
+	WalkHit hit;
+	for (uint i = 0; i < _triangles.size(); ++i) {
+		const WalkTriangle &tri = _triangles[i];
+		if (tri.disabled)
+			continue;
+		for (uint j = 0; j < 3; ++j) {
+			const Point start(_vertices[tri.vertex[j]]);
+			const Point edge = Point(_vertices[tri.vertex[(j + 1) % 3]]) - start;
+			const Point a = start - eye;
+			// Check the vertex and any interior maximum of
+			// dot(ray, a + t * edge) / length(a + t * edge).
+			const double denom = a.dot(ray) * edge.squared() - edge.dot(ray) * a.dot(edge);
+			const double numer = edge.dot(ray) * a.squared() - a.dot(ray) * a.dot(edge);
+			for (int interior = 0; interior <= 1; ++interior) {
+				if (interior && (numer <= 0 || numer >= denom))
+					break;
+				const double t = interior ? numer / denom : 0;
+				const Point v = a + edge * t;
+				const double along = v.dot(ray);
+				if (along <= 0)
+					continue;
+				const double length = v.length();
+				const double score = along / length;
+				if (score > best || (score == best && length < hit.distance)) {
+					best = score;
+					hit.position = (start + edge * t).vector();
+					hit.distance = (float)length;
+					hit.triangle = i;
+				}
+			}
+		}
+	}
+	if (!best)
+		return false;
+	out = hit;
+	return true;
+}
+
 bool WalkBoxes::findPath(const Vector &start, const Vector &end, Common::Array<Vector> &out) const {
 	WalkHit from, to;
 	if (!nearestPoint(start, from) || !nearestPoint(end, to))

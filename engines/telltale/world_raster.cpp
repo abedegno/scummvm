@@ -306,6 +306,9 @@ void WorldRaster::triangle(const RGBAImage &image, const WorldPaint &paint,
 void WorldRaster::draw(const RGBAImage &image, const WorldPaint &paint,
                        const WorldPoint &a, const WorldPoint &b, const WorldPoint &c) {
 	Projected p(a, _rect, _focal), m(b, _rect, _focal), q(c, _rect, _focal);
+	// In this projection a face pointing towards the camera has negative signed area.
+	if (paint.cullBack && (m.x - p.x) * (q.y - p.y) > (q.x - p.x) * (m.y - p.y))
+		return;
 	if (p.y > m.y)
 		SWAP(p, m);
 	if (m.y > q.y)
@@ -346,7 +349,8 @@ void WorldRaster::draw(const RGBAImage &image, const WorldPaint &paint,
 			if (paint.testDepth && zInv < *depth)
 				continue;
 			const float z = 1 / zInv;
-			if (!shade(image, paint, dst, mask ? mask + 4 * (x - x0) : nullptr, diffuse, lightmap, z, left, right, s * z, t * z))
+			if (!paint.pickOnly && !shade(image, paint, dst, mask ? mask + 4 * (x - x0) : nullptr,
+			                              diffuse, lightmap, z, left, right, s * z, t * z))
 				continue;
 			if (paint.writeDepth)
 				*depth = zInv;

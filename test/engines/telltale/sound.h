@@ -24,6 +24,7 @@
 #include "test/engines/telltale/fixtures.h"
 #include "telltale/resources.h"
 #include "telltale/sound.h"
+#include "telltale/script_scheduler.h"
 
 class TelltaleSoundTestSuite : public CxxTest::TestSuite {
 	using ByteBuffer = Telltale::ByteBuffer;
@@ -142,6 +143,33 @@ class TelltaleSoundTestSuite : public CxxTest::TestSuite {
 	}
 
 public:
+	void test_script_sound_accepts_a_third_numeric_argument_and_keeps_separate_volume() {
+		Diagnostic error;
+		Store store;
+		TS_ASSERT(store.add(fixture(), error));
+		Telltale::ScriptScheduler scheduler;
+		TS_ASSERT(scheduler.initialize(error, &store));
+		uint32 id;
+		auto result = scheduler.startAuthored(R"lua(
+			local first = SoundPlay("Wind.wav", 0.25, 3)
+			local second = SoundPlay("Wind.wav", 1)
+			assert(ControllerIsPlaying(first) and ControllerIsPlaying(second))
+			ControllerSetLooping(second, true)
+			assert(not pcall(SoundPlay, "Wind.wav", 0.5, {}))
+			assert(not pcall(SoundPlay, "Wind.wav", 2, 3))
+			assert(not pcall(SoundPlay, "Wind.wav", 0.5, 0/0))
+			assert(not pcall(SoundPlay, "Wind.wav", 0.5, 3, 0))
+		)lua", "sound layers", 1000, id);
+		TSM_ASSERT(result.error.detail.c_str(), result.status == Telltale::ScriptStatus::Complete);
+		const auto &tracks = scheduler.soundTracks();
+		TS_ASSERT_EQUALS(tracks.size(), 2U);
+		if (tracks.size() != 2)
+			return;
+		TS_ASSERT_EQUALS(tracks.front().volume, 0.25f);
+		TS_ASSERT(!tracks.front().looping);
+		TS_ASSERT_EQUALS(tracks.back().volume, 1.0f);
+		TS_ASSERT(tracks.back().looping);
+	}
 	void test_reads_wideband_and_ultrawideband_voices_by_member_name() {
 		AmbientSound sound;
 		Diagnostic error;

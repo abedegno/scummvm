@@ -22,6 +22,7 @@
 #ifndef TELLTALE_HUD_VIEW_H
 #define TELLTALE_HUD_VIEW_H
 
+#include "common/ptr.h"
 #include "telltale/agent_pose.h"
 #include "telltale/world_mesh.h"
 #include "telltale/world_raster.h"
@@ -29,6 +30,7 @@
 namespace Telltale {
 
 class ScriptScheduler;
+class WorldView;
 
 // The store stays mounted while the scripts change text and reveal materials.
 // The inventory scene is composited between the two HUD passes.
@@ -55,7 +57,7 @@ private:
 		uint index = 0;
 		int32 priority = 0;
 		int camera = -1;
-		float fov = 0;
+		Common::SharedPtr<WorldView> models;
 		Common::Array<Common::String> names;
 		Common::Array<PropertySet> defaults;
 		Common::Array<Layer> layers;

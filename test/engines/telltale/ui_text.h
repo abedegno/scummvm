@@ -138,6 +138,17 @@ class TelltaleUITextTestSuite : public CxxTest::TestSuite {
 	}
 
 public:
+	void test_choice_and_subtitle_hide_performance_directions() {
+		Telltale::LanguageEntry entry;
+		entry.text = "{Surprise} A message[turns] for me?";
+		Common::String text;
+		TS_ASSERT(entry.displayText(text));
+		TS_ASSERT_EQUALS(text, "A message for me?");
+		TS_ASSERT_EQUALS(entry.text, "{Surprise} A message[turns] for me?");
+		entry.text = "Unfinished [direction";
+		TS_ASSERT(!entry.displayText(text));
+	}
+
 	void test_catalog_retains_raw_metadata_by_map_id_and_accepts_empty_fields() {
 		Telltale::LanguageCatalog catalog;
 		Store store;

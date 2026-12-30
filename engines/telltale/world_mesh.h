@@ -38,7 +38,7 @@ struct WorldVertex {
 struct WorldBatch {
 	uint32 minVertex = 0, maxVertex = 0, startIndex = 0, triangleCount = 0;
 	uint32 materialMode = 0, palette = 0;
-	bool glow = false;
+	bool glow = false, twoSided = false;
 	Common::String material, textures[8];
 
 	Common::String texture(uint slot, const Common::Array<PropertyValue::TextureOverride> &overrides) const;

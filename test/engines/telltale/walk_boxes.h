@@ -524,6 +524,11 @@ public:
 			CursorSetPos(cursor)
 			p = WalkBoxesGetClickPos(mesh,scene)
 			assert(math.abs(p.x-.125)<.001 and math.abs(p.z-.75)<.001)
+			cursor = CameraGetScreenPosFromWorldPos("target",{x=-.1,y=0,z=.75})
+			cursor.z = 0
+			CursorSetPos(cursor)
+			p = WalkBoxesGetClickPos(mesh,scene)
+			assert(p and math.abs(p.x)<.001 and p.z>.7 and p.z<.8)
 		)lua", "screen to walk mesh", 1200, id);
 		TSM_ASSERT(result.error.detail.c_str(), result.status == ScriptStatus::Complete);
 	}
@@ -540,6 +545,9 @@ public:
 			local scene=SceneFind("logic")
 			local old=PathAgentGetWalkBoxes("walker")
 			SceneSetWalkBoxes(scene, "Ramp")
+			SceneSetWalkBoxes("logic.scene", "ramp.wbox")
+			assert(not pcall(SceneSetWalkBoxes, "other.scene", "Ramp"))
+			assert(not pcall(SceneSetWalkBoxes, "logic.scene"..string.char(0), "Ramp"))
 			for _,bad in ipairs({"missing","../ramp","",{},3,"ramp"..string.char(0)}) do
 				assert(not pcall(SceneSetWalkBoxes,scene,bad))
 			end
@@ -550,6 +558,17 @@ public:
 			assert(WalkBoxesPosOnWalkBoxes(point,0,PathAgentGetWalkBoxes("walker")).y==.5)
 		)lua", "change deck", 1600, id);
 		TSM_ASSERT(result.error.detail.c_str(), result.status == Telltale::ScriptStatus::Complete);
+	}
+
+	void test_activating_an_added_scene_with_walk_boxes_prepares_a_world() {
+		Store store;
+		Diagnostic error;
+		TS_ASSERT(store.add("ramp.wbox", Fixture().data, error));
+		Telltale::ScriptScheduler scheduler;
+		TS_ASSERT(scheduler.initialize(error, &store));
+		Telltale::WalkScriptTestAccess::setup(scheduler);
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		TS_ASSERT(scheduler.scenes().front().world);
 	}
 
 	void test_script_projection_requires_a_live_scene_resource() {
@@ -568,6 +587,8 @@ public:
 			assert(v.x==2.5 and v.y==.5 and v.z==1)
 			local b = PathAgentGetWalkBoxes("walker")
 			assert(project(point,0,b).y==.5)
+			local flat = project({x=.5,y=2.3e-41,z=.5},0,b,1)
+			assert(flat.y==0 and flat.x==.5 and flat.z==.5)
 			assert(not pcall(project,point,1,b))
 			assert(not pcall(project,point,0,{}))
 			assert(not pcall(project,point,0,b,2))
@@ -702,6 +723,22 @@ public:
 		checkPoint(hit.position, 0.5f, 0, 0.5f);
 	}
 
+	void test_click_can_reach_an_edge_outside_the_walk_mesh() {
+		WalkBoxes boxes;
+		WalkHit hit;
+		Diagnostic error;
+		TS_ASSERT(boxes.parse(Fixture().data, error));
+		auto down = point(0, -2, 0);
+		TS_ASSERT(boxes.clickPosition(point(.5f, 5, .5f), down, hit));
+		checkPoint(hit.position, .5f, 4, .5f);
+		TS_ASSERT(boxes.clickPosition(point(-1, 2, .5f), down, hit));
+		checkPoint(hit.position, 0, 0, .5f);
+		TS_ASSERT_DELTA(hit.distance, sqrt(5.), .00001);
+		TS_ASSERT(!boxes.clickPosition(point(0, -1, 0), down, hit));
+		TS_ASSERT(!boxes.clickPosition(point(0, 1, 0), point(0, 0, 0), hit));
+		checkPoint(hit.position, 0, 0, .5f);
+	}
+
 	void test_two_sided_raycast_returns_the_nearest_forward_contact() {
 		WalkBoxes boxes;
 		WalkHit hit;
@@ -757,6 +794,8 @@ public:
 		TS_ASSERT(!boxes.findPath(start, end, path));
 		TS_ASSERT(!boxes.elevation(blocked, hit));
 		TS_ASSERT(!boxes.raycast(point(1.5f, 2, 1.5f), point(0, -1, 0), hit));
+		TS_ASSERT(boxes.clickPosition(point(1.5f, 2, 1.5f), point(0, -1, 0), hit));
+		TS_ASSERT_DIFFERS(hit.triangle, 1u);
 		TS_ASSERT(boxes.nearestPoint(blocked, hit));
 		TS_ASSERT_DIFFERS(hit.triangle, 1u);
 		TS_ASSERT(boxes.enableAll());

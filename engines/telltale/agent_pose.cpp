@@ -42,12 +42,37 @@ bool failPose(Diagnostic &error, const Common::String &agent, const char *detail
 
 } // End of anonymous namespace
 
+ScriptScheduler::AgentSlot &ScriptScheduler::agentSlot(uint scene, uint agent) const {
+	auto &slots = _scenes[scene].agentSlots;
+	if (slots.size() <= agent)
+		slots.resize(_scenes[scene].definition.agents.size());
+	return slots[agent];
+}
+
 const ScriptScheduler::AgentObject *ScriptScheduler::existingAgent(uint scene, uint agent) const {
-	for (const auto &object : _agentObjects) {
-		if (object.scene == scene && object.agent == agent)
-			return &object;
+	if (scene >= _scenes.size())
+		return nullptr;
+	const auto &slots = _scenes[scene].agentSlots;
+	return agent < slots.size() ? slots[agent].object : nullptr;
+}
+
+static bool authoredParent(const ScriptScheduler::SceneRegistration &scene, uint agent,
+                           const SceneInlineTransform &transform, int &result) {
+	if (transform.parentName.empty()) {
+		result = -1;
+		return !transform.symbol;
 	}
-	return nullptr;
+	const auto &agents = scene.definition.agents;
+	for (uint i = 0; i < agents.size(); ++i) {
+		if (agents[i].name.equalsIgnoreCase(transform.parentName)) {
+			result = (int)i;
+			return i != agent;
+		}
+	}
+	// World scenes can retain the name of a parent omitted from the
+	// installed scene. The actor's own transform then places it in world space.
+	result = -1;
+	return scene.world;
 }
 
 bool ScriptScheduler::parentIndex(uint scene, uint agent, const SceneInlineTransform &transform, int &result) const {
@@ -56,18 +81,7 @@ bool ScriptScheduler::parentIndex(uint scene, uint agent, const SceneInlineTrans
 		result = object->attachedParent;
 		return true;
 	}
-	if (transform.parentName.empty()) {
-		result = -1;
-		return !transform.symbol;
-	}
-	const auto &agents = _scenes[scene].definition.agents;
-	for (uint i = 0; i < agents.size(); ++i) {
-		if (agents[i].name.equalsIgnoreCase(transform.parentName)) {
-			result = (int)i;
-			return i != agent;
-		}
-	}
-	return false;
+	return authoredParent(_scenes[scene], agent, transform, result);
 }
 
 bool ScriptScheduler::worldPose(uint scene, uint agent, AgentPose &result, Diagnostic &error, const PoseSource *motion) const {
@@ -89,14 +103,24 @@ bool ScriptScheduler::resolvePose(uint scene, uint agent, int forbidden, AgentPo
 		if ((uint)cursor >= agents.size() || cursor == forbidden || depth >= MIN(agents.size(), 256u))
 			return failPose(error, agents[agent].name, "Invalid, cyclic or overlong parent chain");
 		const SceneAgent &record = agents[cursor];
-		SceneInlineTransform transform;
-		if (!SceneInlineReader::parse(record, transform, error)) {
-			error.resource = record.name;
-			return false;
+		auto &slot = agentSlot(scene, cursor);
+		bool validParent = true, external = false;
+		if (!slot.parsed) {
+			SceneInlineTransform transform;
+			if (!SceneInlineReader::parse(record, transform, error)) {
+				error.resource = record.name;
+				return false;
+			}
+			slot.position = transform.position;
+			slot.rotation = transform.quaternion;
+			validParent = authoredParent(_scenes[scene], cursor, transform, slot.parent);
+			// A missing parent can be created by a later AgentCreate.
+			external = slot.parent < 0 && !transform.parentName.empty();
+			slot.parsed = validParent && !external;
 		}
-		const AgentObject *object = existingAgent(scene, cursor);
-		const auto &v = object && object->hasPosition ? object->localPosition : transform.position;
-		const auto &q = object && object->hasPosition ? object->localRotation : transform.quaternion;
+		const AgentObject *object = slot.object;
+		const auto &v = object && object->hasPosition ? object->localPosition : slot.position;
+		const auto &q = object && object->hasPosition ? object->localRotation : slot.rotation;
 		const float norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
 		if (!(norm >= 0.99f && norm <= 1.01f))
 			return failPose(error, record.name, "Invalid agent rotation");
@@ -114,13 +138,18 @@ bool ScriptScheduler::resolvePose(uint scene, uint agent, int forbidden, AgentPo
 		int parent = -1;
 		uint64 symbol = 0;
 		if (!motion || !motion->attachment(cursor, parent, symbol)) {
-			if (!parentIndex(scene, cursor, transform, parent)) {
+			if (object && (object->detached || object->attachedParent >= 0)) {
+				parent = object->attachedParent;
+				symbol = object->attachedJoint;
+			} else if (!validParent) {
 				failPose(error, record.name, "Unresolved parent name or Symbol");
-				if (parent < 0 && !transform.parentName.empty())
+				if (external)
 					error.code = "agent_pose.external_parent";
 				return false;
+			} else {
+				parent = slot.parent;
+				symbol = record.attachmentJoint;
 			}
-			symbol = object && object->attachedParent >= 0 ? object->attachedJoint : record.attachmentJoint;
 		}
 		cursor = parent;
 		if (motion && symbol && cursor >= 0) {
@@ -199,10 +228,13 @@ bool ScriptScheduler::rotation(AgentObject &object, bool world, bool write, Scen
 		int index = -1;
 		AgentPose pose;
 		if (!SceneInlineReader::parse(_scenes[object.scene].definition.agents[object.agent], transform, error) ||
-				!parentIndex(object.scene, object.agent, transform, index) || index < 0 ||
-				!worldPose(object.scene, index, pose, error))
+				!parentIndex(object.scene, object.agent, transform, index))
 			return false;
-		parent = pose.rotation;
+		if (index >= 0) {
+			if (!worldPose(object.scene, index, pose, error))
+				return false;
+			parent = pose.rotation;
+		}
 	}
 
 	// The original setter composes ZYX in degrees. Its getter decomposes

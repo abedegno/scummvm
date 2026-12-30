@@ -57,6 +57,43 @@ class TelltaleWorldRasterTestSuite : public CxxTest::TestSuite {
 	}
 
 public:
+	void testBackFacesDoNotObscureOrBlockPickingThroughWalls() {
+		Target target;
+		Material paint;
+		paint.actor = 1;
+		quad(target, solid(71, 72, 73), paint, 4);
+
+		const Point a(8, 8, 2, 0, 0), b(-8, 8, 2, 0, 0), c(0, -8, 2, 0, 0);
+		const auto wall = solid(100, 0, 0);
+		paint.actor = 2;
+		paint.cullBack = true;
+		target.raster.triangle(wall, paint, a, b, c);
+		TS_ASSERT_EQUALS(target.pixel(4, 4)[0], 71);
+		TS_ASSERT_EQUALS(target.raster.pick(4, 4), 1u);
+		target.raster.triangle(wall, paint, a, c, b);
+		TS_ASSERT_EQUALS(target.pixel(4, 4)[0], 100);
+		TS_ASSERT_EQUALS(target.raster.pick(4, 4), 2u);
+	}
+
+	void testSelectionVolumesRespectDepthAndLeaveThePictureUntouched() {
+		Target target;
+		Material paint;
+		paint.actor = 11;
+		quad(target, solid(17, 34, 51), paint, 3);
+		byte before[sizeof(target.data)];
+		memcpy(before, target.data, sizeof(before));
+		paint.pickOnly = true;
+		paint.actor = 12;
+		quad(target, solid(255, 255, 255), paint, 4);
+		TS_ASSERT_EQUALS(target.raster.pick(4, 4), 11U);
+		quad(target, solid(255, 255, 255), paint, 2);
+		TS_ASSERT_EQUALS(target.raster.pick(4, 4), 12U);
+		paint.actor = 13;
+		quad(target, solid(255, 255, 255), paint, 2.5f);
+		TS_ASSERT_EQUALS(target.raster.pick(4, 4), 12U);
+		TS_ASSERT_SAME_DATA(target.data, before, sizeof(before));
+	}
+
 	void testMipmapBudgetAndRectangularLevels() {
 		auto image = solid(0, 0, 0);
 		image.width = 4;

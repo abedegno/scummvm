@@ -66,6 +66,12 @@ public:
 		}
 	}
 
+	void testLongRouteFitsAnHourOfInputAtSixtyHertz() {
+		Telltale::OpeningRoute route;
+		TS_ASSERT(read(route, "1 down w\n3 up w\n216000 inspect arrived"));
+		TS_ASSERT(!read(route, "216001 inspect late"));
+	}
+
 	void testInvalidRouteKeepsPreviousCommands() {
 		Telltale::OpeningRoute route;
 		TS_ASSERT(read(route, "1 down tab\n2 up tab\n3 inspect inventory"));

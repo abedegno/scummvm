@@ -434,7 +434,7 @@ bool DialogGraph::Reader::display(uint32 &language, uint32 &transition) {
 bool DialogGraph::Reader::item(DialogItem &out, Index &exchanges, uint32 last) {
 	Common::String label;
 	uint32 count;
-	if (!node(2, out, out.cancelChore, label) || !word(count) || count > kMaxLinks || count > remaining() / 4)
+	if (!node(2, out, out.backgroundChore, label) || !word(count) || count > kMaxLinks || count > remaining() / 4)
 		return false;
 	for (uint32 i = 0; i < count; ++i) {
 		uint32 id;
@@ -716,7 +716,7 @@ void DialogGraph::buildPlan(const DialogItem &item, const DialogExchange &entry,
 	DialogPlan result;
 	result.itemId = item.id;
 	result.exchangeId = entry.id;
-	result.cancelChore = item.cancelChore;
+	result.backgroundChore = item.backgroundChore;
 	result.beginScript = item.beginScript;
 	result.endScript = item.playbackEndScript(_filename);
 	result.chore = entry.chore;
@@ -777,14 +777,23 @@ static bool conditions(const DialogGroup &group, const PropertySet &logic, bool 
 	}
 	matches = group.mode == 1;
 	for (const auto &test : group.properties) {
-		if (!test.agent.equalsIgnoreCase("Game Logic") ||
-		    (test.value.type != PropertyValue::kBool && test.value.type != PropertyValue::kInt))
-			return false;
 		const auto found = logic.entries.find(test.key);
-		if (found == logic.entries.end() || found->_value.type != test.value.type)
+		if (!test.agent.equalsIgnoreCase("Game Logic") || found == logic.entries.end() || found->_value.type != test.value.type)
 			return false;
-		const bool equal = (found->_value.integer == test.value.integer) != test.negate;
-		matches = group.mode == 1 ? matches && equal : matches || equal;
+		bool equal;
+		switch (test.value.type) {
+		case PropertyValue::kBool:
+		case PropertyValue::kInt:
+			equal = found->_value.integer == test.value.integer;
+			break;
+		case PropertyValue::kString:
+			equal = found->_value.string == test.value.string;
+			break;
+		default:
+			return false;
+		}
+		const bool result = equal != test.negate;
+		matches = group.mode == 1 ? matches && result : matches || result;
 	}
 	return true;
 }
@@ -803,7 +812,17 @@ bool DialogGraph::candidate(const DialogItem &item, const PropertySet &logic, ui
 		return true;
 	}
 	Common::Array<const DialogExchange *> candidates;
-	for (uint32 id : item.exchangeIds) {
+	// Mode 2 consumes exchanges in authored order. Once consumed, a
+	// greeting or topic stays out of subsequent presentations, even if
+	// the preceding exchange's condition has changed in the meantime.
+	uint first = 0;
+	if (item.mode == 2 && previous) {
+		for (uint i = 0; i < item.exchangeIds.size(); ++i)
+			if (item.exchangeIds[i] == previous)
+				first = i + 1;
+	}
+	for (uint i = first; i < item.exchangeIds.size(); ++i) {
+		const uint32 id = item.exchangeIds[i];
 		const DialogExchange *entry = exchange(id);
 		if (!entry || !conditions(entry->conditions, logic, eligible))
 			return fail(error, "dialog_condition", "Cannot evaluate exchange condition");
@@ -826,11 +845,11 @@ bool DialogGraph::candidate(const DialogItem &item, const PropertySet &logic, ui
 		}
 	}
 	uint index = item.mode == 3 ? draw % candidates.size() : 0;
-	// Sequential responses either stay on the last line or cycle.
-	if ((item.mode == 1 || item.mode == 2) && previous) {
+	// Mode 1 stays on its last eligible response.
+	if (item.mode == 1 && previous) {
 		for (uint i = 0; i < candidates.size(); ++i) {
 			if (candidates[i]->id == previous)
-				index = item.mode == 1 ? MIN(i + 1, candidates.size() - 1) : (i + 1) % candidates.size();
+				index = MIN(i + 1, candidates.size() - 1);
 		}
 	}
 	buildPlan(item, *candidates[index], out);
@@ -912,7 +931,10 @@ bool DialogGraph::advance(ConversationState &state, uint response, const Propert
 		const auto it = _itemIndices.find(id);
 		if (it == _itemIndices.end())
 			return fail(error, "dialog_branch", "Unknown branch item");
-		return candidate(_items[it->_value], logic, draw, previous.contains(id) ? previous[id] : 0, plan, error);
+		const auto &item = _items[it->_value];
+		if (item.mode == 2 && item.exchangeIds.empty() && previous.contains(id))
+			return true;
+		return candidate(item, logic, draw, previous.contains(id) ? previous[id] : 0, plan, error);
 	};
 	for (uint step = 0; step < 16; ++step) {
 		const auto &branch = _branches[state.branch];

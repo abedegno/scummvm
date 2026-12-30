@@ -35,7 +35,7 @@ class TelltaleDialogGraphTestSuite : public CxxTest::TestSuite {
 	enum Variant {
 		kNormal, kConditional, kDuplicate, kRandom, kMultiple, kNoChore, kShortHeader,
 		kWithChild, kNoteOnly, kJoined, kManyChildren, kClearEyes, kDisplayText, kNoteTrack, kBadMode,
-		kExtraTypes, kSwappedHandles, kExchangeScript, kChatter
+		kExtraTypes, kSwappedHandles, kExchangeScript, kChatter, kStringCondition
 	};
 
 	struct Fixture {
@@ -96,21 +96,23 @@ class TelltaleDialogGraphTestSuite : public CxxTest::TestSuite {
 				word(n);
 		}
 
-		void property(const char *agent, uint64 key, bool anim) {
+		void property(const char *agent, uint64 key, bool anim, bool text = false) {
 			string(agent);
 			word(1);
 			word(0);
 			word(0);
 			propertySize = bytes.size();
 			const char *idle = variant == kClearEyes ? "" : "idle.chore";
-			word(anim ? 36 + strlen(idle) : 29);
+			word(anim ? 36 + strlen(idle) : text ? 35 : 29);
 			word(1);
-			symbol(anim ? 0xa5b4e0529a022754ULL : 0x9004c5587575d6c0ULL);
+			symbol(anim ? 0xa5b4e0529a022754ULL : text ? 0xcd9c6e605f5af4b4ULL : 0x9004c5587575d6c0ULL);
 			word(1);
 			symbol(key);
 			if (anim) {
 				string("");
 				string(idle);
+			} else if (text) {
+				string("Oak");
 			} else {
 				bytes.push_back('1');
 			}
@@ -118,7 +120,7 @@ class TelltaleDialogGraphTestSuite : public CxxTest::TestSuite {
 			word(1);
 			mirror = bytes.size();
 			symbol(key);
-			bytes.push_back('0');
+			bytes.push_back(text ? '1' : '0');
 		}
 
 		void pairedProperties(bool handles) {
@@ -168,11 +170,11 @@ class TelltaleDialogGraphTestSuite : public CxxTest::TestSuite {
 				word(7);
 				for (int group = 0; group < 3; ++group) {
 					word(variant == kBadMode && group == 0 ? 2 : 1);
-					const bool condition = group == 0 && (variant == kConditional || variant == kChatter);
+					const bool condition = group == 0 && (variant == kConditional || variant == kChatter || variant == kStringCondition);
 					const bool extra = variant == kExtraTypes || variant == kSwappedHandles;
 					word(group == 1 ? (extra ? 4 : 2) : (condition ? 1 : 0));
 					if (condition)
-						property(variant == kChatter ? "Game Logic" : "Oak", 20, false);
+						property(variant == kConditional ? "Oak" : "Game Logic", 20, false, variant == kStringCondition);
 					if (group == 1) {
 						if (variant == kShortHeader)
 							property("Oak", 3, false);
@@ -210,7 +212,7 @@ class TelltaleDialogGraphTestSuite : public CxxTest::TestSuite {
 		}
 
 		void item(const char *label, uint32 id, bool first) {
-			node(2, first ? 120 : 160, first ? "cancel.chore" : "", first);
+			node(2, first ? 120 : 160, first ? "staged.chore" : "", first);
 			if (first)
 				itemId = bytes.size();
 			if (variant == kMultiple || variant == kChatter) {
@@ -281,7 +283,7 @@ class TelltaleDialogGraphTestSuite : public CxxTest::TestSuite {
 			}
 		}
 
-		void conversation(bool mixed = false) {
+		void conversation(bool mixed = false, bool once = false) {
 			// A separate greeting, an ordered pair of choices and a sign-off.
 			ByteBuffer source = bytes;
 			bytes.resize(8);
@@ -344,7 +346,7 @@ class TelltaleDialogGraphTestSuite : public CxxTest::TestSuite {
 					word(n == 1 ? 8 : 9);
 				string(n == 1 ? "Enter" : n == 5 ? "Look" : "");
 				word(n == 3 || n == 6 ? 500 + n : 0xffffffff);
-				word(0); word(0); word(0);
+				word(once && (n == 1 || n == 6) ? 2 : 0); word(0); word(0);
 				word(n == 1 || n == 5 ? 0 : 2);
 				string(n == 1 ? "Topics" : "");
 				bytes.push_back('1'); bytes.push_back('0');
@@ -414,6 +416,13 @@ public:
 			assert(ResourceGetName(d)=="sample.dlg")
 			assert(DialogExists(d,"Leaf",true))
 			assert(not DialogExists(d,"absent",true))
+			assert(DialogExists("Sample.dlg","Leaf",true))
+			assert(not DialogExists("sample","absent",true))
+			assert(DialogGetSoloItemUserdata("sample.dlg","Leaf")==DialogGetSoloItemUserdata(d,"Leaf"))
+			assert(not pcall(DialogExists,"../sample.dlg","Leaf",true))
+			assert(not pcall(DialogExists,"sample.dlg"..string.char(0),"Leaf",true))
+			assert(not pcall(DialogExists,"","Leaf",true))
+			assert(not pcall(DialogRun,"sample.dlg","Leaf"))
 			assert(not pcall(Load,"absent.dlg"))
 			assert(not pcall(Load,"../sample.dlg"))
 			assert(not pcall(DialogExists,{},"Leaf",true))
@@ -465,6 +474,37 @@ public:
 		// Conversation indices cannot claim an independent item.
 		WRITE_LE_UINT32(f.bytes.data() + f.itemId, 5);
 		TS_ASSERT(!graph.parse(f.bytes, "sample.dlg", error));
+	}
+
+	void test_once_only_greeting_and_answer_are_exhausted_independently() {
+		Fixture f;
+		f.conversation(false, true);
+		Diagnostic error;
+		DialogGraph graph;
+		TS_ASSERT(graph.parse(f.bytes, "sample.dlg", error));
+		Telltale::ConversationState state;
+		DialogPlan plan;
+		Common::HashMap<uint32, uint32> previous;
+		auto step = [&](uint answer = 0) {
+			return graph.advance(state, answer, Telltale::PropertySet(), 0, previous, plan, error);
+		};
+		TS_ASSERT(graph.startConversation("Talk", "", state, error));
+		TS_ASSERT(step());
+		TS_ASSERT_EQUALS(plan.exchangeId, 8u);
+		TS_ASSERT(step());
+		TS_ASSERT(step());
+		TS_ASSERT_EQUALS(state.choices.size(), 2u);
+		TS_ASSERT(step(1));
+		TS_ASSERT_EQUALS(plan.itemId, 6u);
+		TS_ASSERT(graph.startConversation("Talk", "Topics", state, error));
+		TS_ASSERT(step());
+		TS_ASSERT(step());
+		TS_ASSERT_EQUALS(state.choices.size(), 1u);
+		if (!state.choices.empty())
+			TS_ASSERT_EQUALS(state.choices[0].itemId, 3u);
+		TS_ASSERT(graph.startConversation("Talk", "", state, error));
+		TS_ASSERT(step());
+		TS_ASSERT(state.phase == Telltale::ConversationState::kFinished);
 	}
 
 	void test_conversation_plays_entry_choice_and_exit_in_presentation_order() {
@@ -543,7 +583,7 @@ public:
 		TS_ASSERT(error.code.empty());
 		TS_ASSERT_EQUALS(plan.itemId, 3U);
 		TS_ASSERT_EQUALS(plan.exchangeId, 9U);
-		TS_ASSERT_EQUALS(plan.cancelChore, "cancel.chore");
+		TS_ASSERT_EQUALS(plan.backgroundChore, "staged.chore");
 		TS_ASSERT_EQUALS(plan.chore, "path.chore");
 		TS_ASSERT_EQUALS(plan.beginScript, "Start()");
 		TS_ASSERT_EQUALS(plan.endScript, "Finish()");
@@ -627,6 +667,23 @@ public:
 		TS_ASSERT_EQUALS(plan.symbol, Telltale::Preferences::hash("success", 7));
 		TS_ASSERT(plan.exchangeEnd.empty());
 		TS_ASSERT_EQUALS(plan.beginScript, "Start()");
+	}
+
+	void testNegatedStringConditionComparesTheStoredReply() {
+		Diagnostic error;
+		DialogGraph graph;
+		TS_ASSERT(graph.parse(Fixture(kStringCondition).bytes, "sample.dlg", error));
+		DialogPlan plan;
+		Telltale::PropertySet logic;
+		logic.entries[20].type = Telltale::PropertyValue::kString;
+		logic.entries[20].string = "Pine";
+		TS_ASSERT(graph.select("Leaf", logic, 0, 0, plan, error));
+		logic.entries[20].string = "Oak";
+		TS_ASSERT(!graph.select("Leaf", logic, 0, 0, plan, error));
+		TS_ASSERT_EQUALS(error.code, "dialog_unavailable");
+		logic.entries[20].type = Telltale::PropertyValue::kBool;
+		TS_ASSERT(!graph.select("Leaf", logic, 0, 0, plan, error));
+		TS_ASSERT_EQUALS(error.code, "dialog_condition");
 	}
 
 	void testConditionalSelectionUsesEligibleExchangesAndPreservesOutputOnFailure() {

@@ -231,7 +231,7 @@ ScriptScheduler::DialogFile *ScriptScheduler::dialogFile(const Common::String &n
 		if (file.name.equalsIgnoreCase(name))
 			return &file;
 	}
-	if (!_resources || _dialogFiles.size() >= 32) {
+	if (!_resources || _dialogFiles.size() >= 32 || (!_dialogHistory.contains(name) && _dialogHistory.size() >= 128)) {
 		dialogError(error, name, "Dialog file limit reached or resources not mounted");
 		return nullptr;
 	}
@@ -249,12 +249,13 @@ bool ScriptScheduler::openDialog(DialogFile &file, const Common::String &item, u
 	if (_lastDialogId == 0x7fffffff || _dialogs.size() >= 8)
 		return dialogError(error, item, "Active dialog limit exceeded");
 	DialogPlayback playback;
+	auto &history = _dialogHistory[file.name];
 	ChoreDefinition chore;
 	if (!file.graph.plan(item, playback.plan, error)) {
 		if (error.code != "dialog_selection" || !_selectedGameLogicAgent ||
 		    !resolveProperties(*_selectedGameLogicAgent, error))
 			return false;
-		const uint32 previous = file.previous.contains(item) ? file.previous[item] : 0;
+		const uint32 previous = history.previous.contains(item) ? history.previous[item] : 0;
 		if (!file.graph.select(item, _selectedGameLogicAgent->properties, _vm.randomWord(), previous, playback.plan, error))
 			return false;
 	}
@@ -263,7 +264,7 @@ bool ScriptScheduler::openDialog(DialogFile &file, const Common::String &item, u
 	if (!playback.plan.chore.empty() && (!readChore(playback.plan.chore, chore, error) ||
 	    !bindTimeline(playback.timeline, chore, error)))
 		return false;
-	file.previous[item] = playback.plan.exchangeId;
+	history.previous[item] = playback.plan.exchangeId;
 	playback.name = item;
 	playback.scene = scene;
 	playback.id = ++_lastDialogId;
@@ -288,12 +289,17 @@ int ScriptScheduler::dialogRequest(State *state) {
 		return 1;
 	}
 	auto &scheduler = owner(state);
-	const auto *source = propertyHandle(state, 1);
-	if (!scheduler.validDialogHandle(source))
-		return luaL_error(state, "Expected an active dialog resource handle");
+	const bool named = lua_type(state, 1) == LUA_TSTRING;
+	const auto *source = named ? nullptr : propertyHandle(state, 1);
+	if (named) {
+		if (!lua_strlen(state, 1) || lua_strlen(state, 1) > 255 || memchr(lua_tostring(state, 1), 0, lua_strlen(state, 1)))
+			return luaL_error(state, "Invalid dialog filename");
+	} else if (!scheduler.validDialogHandle(source)) {
+		return luaL_error(state, "Expected a dialog file or an active dialog resource handle");
+	}
 	uint scene = scheduler._scenes.size();
 	if (run) {
-		const auto *agent = scheduler.propertyOwner(source);
+		const auto *agent = source ? scheduler.propertyOwner(source) : nullptr;
 		if (agent) {
 			scene = agent->scene;
 		} else {
@@ -310,7 +316,10 @@ int ScriptScheduler::dialogRequest(State *state) {
 	{
 		Diagnostic error;
 		const Common::String item(lua_tostring(state, 2), lua_strlen(state, 2));
-		auto *file = scheduler.dialogFile(source->string, error);
+		Common::String filename = named ? Common::String(lua_tostring(state, 1)) : source->string;
+		if (!filename.hasSuffixIgnoreCase(".dlg"))
+			filename += ".dlg";
+		auto *file = scheduler.dialogFile(filename, error);
 		if (!file || (run && !scheduler.openDialog(*file, item, scene, error))) {
 			Common::sprintf_s(message, "%s: %s: %s", error.code.c_str(), error.resource.c_str(), error.detail.c_str());
 		} else if (existsQuery || op == kSoloData) {
@@ -429,10 +438,16 @@ int ScriptScheduler::dialogChoice(State *state) {
 	const auto *line = language ? scheduler._dialogLanguage.find(language) : nullptr;
 	if (language && !line)
 		return luaL_error(state, "Missing choice text for language entry %d", int(language));
-	if (line)
-		lua_pushlstring(state, line->text.c_str(), line->text.size());
-	else
-		lua_pushliteral(state, "");
+	char buffer[4096];
+	size_t length = 0;
+	if (line) {
+		Common::String text;
+		if (line->displayText(text) && text.size() <= sizeof(buffer)) {
+			length = text.size();
+			memcpy(buffer, text.c_str(), length);
+		}
+	}
+	lua_pushlstring(state, buffer, length);
 	return 1;
 }
 
@@ -547,6 +562,111 @@ bool ScriptScheduler::attachDialog(DialogPlayback &dialog, AgentObject &child, c
 	return true;
 }
 
+bool ScriptScheduler::commitDialogActions(const DialogPlayback &dialog, Diagnostic &error) {
+	const DialogPlan &plan = dialog.plan;
+	Common::Array<AgentObject *> objects;
+	Common::HashMap<Common::String, AgentActions> changes;
+
+	// Props picked up in a chore can be hidden by the last visibility
+	// key alone. Explicit actions below take precedence over those keys.
+	const auto &clip = dialog.timeline.clip;
+	for (const auto &binding : dialog.timeline.bindings) {
+		const auto &object = *binding.object;
+		const auto &scene = _scenes[object.scene];
+		const auto &actor = scene.definition.agents[object.agent];
+		if (!scene.world || !scene.active || actor.created || actor.name.equalsIgnoreCase(scene.definition.filename))
+			continue;
+		MenuValue value;
+		if (clip.sample(clip.targets()[binding.target].name, kActionVisible, clip.duration(), value)) {
+			auto &visible = changes[scene.definition.filename][actor.name].entries[kActionVisible];
+			visible.type = PropertyValue::kBool;
+			visible.integer = value.boolean;
+		}
+	}
+	for (const auto &action : plan.actions) {
+		uint scene, index;
+		auto *object = action.agent.equalsIgnoreCase("Game Logic") ? _selectedGameLogicAgent : nullptr;
+		if (!object && activeAgent(action.agent.c_str(), action.agent.size(), scene, index))
+			object = agentObject(scene, index);
+
+		PropertySet defaults;
+		Common::String filename, name;
+		if (object) {
+			if (!resolveProperties(*object, error))
+				return false;
+			const auto &registration = _scenes[object->scene];
+			const auto &actor = registration.definition.agents[object->agent];
+			if (registration.world && !actor.created && object != _selectedGameLogicAgent) {
+				filename = registration.definition.filename;
+				name = actor.name;
+			}
+		} else {
+			// A dialog can rename a location while the map is closed.
+			// Verify a scene-qualified name against the actual scene
+			// definition without activating its cameras or scripts.
+			const size_t split = action.agent.rfind('_');
+			SceneDefinition source;
+			if (!_resources || split == Common::String::npos || !split ||
+			    !SceneReader::loadResolved(*_resources, action.agent.substr(0, split) + ".scene", source, error))
+				return dialogError(error, plan.chore, "Unknown action target " + action.agent);
+			for (const auto &actor : source.agents) {
+				if (!actor.name.equalsIgnoreCase(action.agent))
+					continue;
+				if (!authoredProperties(actor, defaults, error))
+					return false;
+				filename = source.filename;
+				name = actor.name;
+				break;
+			}
+			if (name.empty())
+				return dialogError(error, plan.chore, "Unknown action target " + action.agent);
+		}
+
+		// Runtime visibility is a scene flag, independent of properties.
+		const auto &entries = object ? object->properties.entries : defaults.entries;
+		const auto found = entries.find(action.key);
+		if (action.key == kActionVisible ? action.value.type != PropertyValue::kBool :
+		    found == entries.end() || found->_value.type != action.value.type)
+			return dialogError(error, plan.chore, "Unknown or mismatched action key on " + action.agent);
+		if (!filename.empty())
+			changes[filename][name].entries[action.key] = action.value;
+		objects.push_back(object);
+	}
+
+	// Check the budget before publishing any part of this exchange.
+	uint count = _worldActionCount;
+	for (const auto &world : changes) {
+		for (const auto &actor : world._value) {
+			for (const auto &entry : actor._value.entries) {
+				if ((!_worldActions.contains(world._key) || !_worldActions[world._key].contains(actor._key) ||
+				     !_worldActions[world._key][actor._key].entries.contains(entry._key)) && ++count > 16384)
+					return dialogError(error, plan.chore, "Too many persistent scene actions");
+			}
+		}
+	}
+	for (const auto &world : changes)
+		for (const auto &actor : world._value)
+			for (const auto &entry : actor._value.entries)
+				_worldActions[world._key][actor._key].entries[entry._key] = entry._value;
+	_worldActionCount = count;
+	for (uint i = 0; i < plan.actions.size(); ++i) {
+		if (!objects[i])
+			continue;
+		const auto &action = plan.actions[i];
+		auto &object = *objects[i];
+		if (action.key == kActionVisible)
+			object.hidden = !action.value.integer;
+		else {
+			if (action.key == 0x1a23907d9f49150bULL && action.value.type == PropertyValue::kAnimOrChore) {
+				object.idleClock.restart(_scenes[object.scene].elapsed);
+				object.idleSound = 0;
+			}
+			object.properties.entries[action.key] = action.value;
+		}
+	}
+	return true;
+}
+
 bool ScriptScheduler::finishExchange(DialogPlayback &dialog, uint32 budget, Diagnostic &error) {
 	const DialogPlan &plan = dialog.plan;
 	// Blocking transforms are in the chore's coordinate system. Leave the
@@ -566,41 +686,8 @@ bool ScriptScheduler::finishExchange(DialogPlayback &dialog, uint32 budget, Diag
 	if (!selectDialogCamera(dialog, -1))
 		return dialogError(error, plan.chore, "Cannot release dialog camera");
 	if (!dialog.cancelled) {
-		Common::Array<AgentObject *> objects;
-		for (const auto &action : plan.actions) {
-			uint scene, index;
-			auto *object = action.agent.equalsIgnoreCase("Game Logic") ? _selectedGameLogicAgent : nullptr;
-			if (!object) {
-				if (!activeAgent(action.agent.c_str(), action.agent.size(), scene, index))
-					return dialogError(error, plan.chore, "Unknown action target " + action.agent);
-				object = agentObject(scene, index);
-			}
-			if (!resolveProperties(*object, error))
-				return false;
-			// Runtime visibility is a scene flag, not a serialized key in
-			// the actor's property file.
-			if (action.key == 0x9c3c5c9dcb9e790eULL && action.value.type == PropertyValue::kBool) {
-				objects.push_back(object);
-				continue;
-			}
-			auto found = object->properties.entries.find(action.key);
-			if (found == object->properties.entries.end() || found->_value.type != action.value.type)
-				return dialogError(error, plan.chore, "Unknown or mismatched action key on " + action.agent);
-			objects.push_back(object);
-		}
-		for (uint i = 0; i < plan.actions.size(); ++i) {
-			const auto &action = plan.actions[i];
-			auto &object = *objects[i];
-			if (action.key == 0x9c3c5c9dcb9e790eULL)
-				object.hidden = !action.value.integer;
-			else {
-				if (action.key == 0x1a23907d9f49150bULL && action.value.type == PropertyValue::kAnimOrChore) {
-					object.idleClock.restart(_scenes[object.scene].elapsed);
-					object.idleSound = 0;
-				}
-				object.properties.entries[action.key] = action.value;
-			}
-		}
+		if (!commitDialogActions(dialog, error))
+			return false;
 		if (!dialogScript(plan.exchangeEnd, plan.chore + "/exchange-end", budget, error) ||
 		    !dialogScript(plan.endScript, plan.chore + "/end", budget, error))
 			return false;
@@ -620,7 +707,7 @@ bool ScriptScheduler::advanceConversation(DialogPlayback &dialog, uint32 budget,
 	if (!_selectedGameLogicAgent)
 		return dialogError(error, dialog.name, "No active game logic for conversation");
 	if (!file.graph.advance(dialog.state, dialog.response, _selectedGameLogicAgent->properties, _vm.randomWord(),
-	                        file.exchanges, dialog.plan, error))
+	                        _dialogHistory[file.name].exchanges, dialog.plan, error))
 		return false;
 	dialog.response = 0;
 	dialog.timeline = Timeline();
@@ -719,6 +806,12 @@ bool ScriptScheduler::sampleDialog(DialogPlayback &dialog, Diagnostic &error) {
 	Common::String camera;
 	if (!dialog.timeline.clip.activeCamera(dialog.elapsed, camera))
 		return true;
+	return selectDialogCamera(dialog, camera, error);
+}
+
+bool ScriptScheduler::selectDialogCamera(DialogPlayback &dialog, const Common::String &camera, Diagnostic &error) {
+	if (camera == "- underlying camera -")
+		return selectDialogCamera(dialog, -1) || dialogError(error, dialog.name, "Could not restore underlying camera");
 	uint scene, agent;
 	if (!activeAgent(camera.c_str(), camera.size(), scene, agent) || scene != dialog.scene)
 		return dialogError(error, dialog.name, "Unknown dialog camera " + camera);
@@ -728,6 +821,13 @@ bool ScriptScheduler::sampleDialog(DialogPlayback &dialog, Diagnostic &error) {
 bool ScriptScheduler::updateExchange(DialogPlayback &dialog, uint32 budget, Diagnostic &error) {
 	const auto &plan = dialog.plan;
 	if (!dialog.playing) {
+		if (!dialog.cancelled && !plan.backgroundChore.empty()) {
+			ChoreDefinition chore;
+			Cinematic background;
+			if (!readChore(plan.backgroundChore, chore, error) || !background.parse(chore, error) ||
+			    !applyDialogBlocking(dialog.scene, background, error))
+				return false;
+		}
 		Common::HashMap<Common::String, Common::String> parents;
 		if (_resources && !actionParents(*_resources, dialog.timeline.clip, parents, error))
 			return false;

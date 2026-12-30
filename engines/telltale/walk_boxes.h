@@ -65,6 +65,8 @@ public:
 	bool elevation(const SceneInlineVector &point, WalkHit &out) const;
 	// Two-sided ray. Distance is in scene units even for a non-unit direction.
 	bool raycast(const SceneInlineVector &origin, const SceneInlineVector &direction, WalkHit &out) const;
+	// A cursor just outside the mesh can select the closest visible edge.
+	bool clickPosition(const SceneInlineVector &origin, const SceneInlineVector &direction, WalkHit &out) const;
 	// Include the endpoints snapped to the nearest surfaces. Disconnected endpoints fail.
 	bool findPath(const SceneInlineVector &start, const SceneInlineVector &end, Common::Array<SceneInlineVector> &out) const;
 

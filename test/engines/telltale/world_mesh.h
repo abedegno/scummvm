@@ -299,8 +299,30 @@ class TelltaleWorldMeshTestSuite : public CxxTest::TestSuite {
 	};
 
 public:
+	static ByteBuffer displayQuad() {
+		Fixture f(false, false, false, false, true);
+		WRITE_LE_UINT32(f.bytes.data() + f.mode, 1);
+		f.bytes[f.materialParam - 2] = '1';
+		return f.bytes;
+	}
+
 	static ByteBuffer vignette() {
 		return Fixture(false, false, false, false, true).bytes;
+	}
+
+	void test_two_sided_material_flag_is_independent_of_the_second_flag() {
+		Fixture f;
+		WorldMesh mesh;
+		Diagnostic error;
+		f.bytes[f.materialParam - 2] = '1';
+		f.bytes[f.materialParam - 1] = '0';
+		TS_ASSERT(mesh.parse(f.bytes, error));
+		if (mesh.batches.size() != 2)
+			return;
+		TS_ASSERT(!mesh.batches[0].twoSided);
+		TS_ASSERT(mesh.batches[1].twoSided);
+		f.bytes[f.materialParam - 2] = '2';
+		reject(f.bytes);
 	}
 
 	void test_glow_is_per_batch_and_independent_of_blend_mode() {

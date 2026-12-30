@@ -32,7 +32,7 @@ bool TimelineMixer::mix(const ResourceStore &store, const ScriptScheduler &sched
 		return true;
 	}
 	const auto &cues = scheduler.activeCues();
-	const auto levels = scheduler.audioLevels();
+	const auto levels = scheduler.mixerLevels();
 	// Release old handles first. A repeated interval on the same resource is
 	// a new occurrence and may start before the previous stream reaches EOF.
 	for (auto it = _voices.begin(); it != _voices.end();) {
@@ -60,11 +60,8 @@ bool TimelineMixer::mix(const ResourceStore &store, const ScriptScheduler &sched
 			--it;
 		}
 		it->elapsed = cue.elapsed;
-		// The mast break layers several full-scale impacts over the score.
-		// Reserve headroom on the effects bus without attenuating speech.
 		const float level = cue.type == CinematicCue::kMusic ? levels.music :
-		                    cue.type == CinematicCue::kSpeech ? levels.voice * (2.f / 3) :
-		                    levels.effects * .42f;
+		                    cue.type == CinematicCue::kSpeech ? levels.voice : levels.effects;
 		const float gain = cue.gain * level;
 		const bool paused = cue.speed == 0 || cue.pitch == 0;
 		if (!it->started) {

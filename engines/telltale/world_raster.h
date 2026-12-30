@@ -49,6 +49,7 @@ struct WorldPaint {
 	}
 	const RGBAImage *lightmap = nullptr;
 	uint32 actor = 0;
+	bool pickOnly = false, cullBack = false;
 	bool testDepth = true, writeDepth = true;
 	Blend blend = kNormal;
 	bool glow = false;

@@ -34,6 +34,8 @@ struct LanguageEntry {
 	Common::String animation, voice;
 	bool tags[3] = {};
 	uint32 flags = 0;
+
+	bool displayText(Common::String &out) const;
 };
 
 class LanguageCatalog {

@@ -235,7 +235,8 @@ PropertyValue *ScriptScheduler::walkBoxesHandle(uint scene) {
 		if (definition.agents[i].name != definition.filename)
 			continue;
 		auto *owner = agentObject(scene, i);
-		if (!loadProperties(*owner))
+		Diagnostic error;
+		if (!resolveProperties(*owner, error))
 			break;
 		auto it = owner->properties.entries.find(Preferences::hash("Walk Boxes", 10));
 		if (it == owner->properties.entries.end() || it->_value.type != PropertyValue::kWalkBoxesHandle)
@@ -365,7 +366,7 @@ int ScriptScheduler::walkBoxesGetClickPos(State *state) {
 	direction.y = ray.y();
 	direction.z = ray.z();
 	WalkHit hit;
-	if (!boxes.raycast(origin, direction, hit)) {
+	if (!boxes.clickPosition(origin, direction, hit)) {
 		lua_pushnil(state);
 		return 1;
 	}
@@ -487,7 +488,14 @@ int ScriptScheduler::walkBoxesPosOnWalkBoxes(State *state) {
 	    (count == 4 && (lua_type(state, 4) != LUA_TNUMBER || lua_tonumber(state, 4) != 1)))
 		return luaL_error(state, "Unsupported walk box projection");
 	auto &scheduler = owner(state);
-	const auto p = readPosition(state, "walk position", 1);
+	auto p = readPosition(state, "walk position", 1);
+	// Repeated projections onto a flat floor can leave a subnormal
+	// component in an otherwise valid position. Keep the mesh reader
+	// strict and round only the script's runtime coordinates to zero.
+	for (float *axis : {&p.x, &p.y, &p.z}) {
+		if (fabsf(*axis) < FLT_MIN)
+			*axis = 0;
+	}
 	const auto *handle = propertyHandle(state, 3);
 	const auto *object = handle ? scheduler.propertyOwner(handle) : nullptr;
 	if (!object || handle->type != PropertyValue::kWalkBoxesHandle || handle->string.empty() || !scheduler._resources)

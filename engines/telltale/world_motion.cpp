@@ -184,14 +184,17 @@ Cinematic *WorldMotion::timeline(const Common::String &name, Diagnostic &error) 
 	return &slot;
 }
 
-// A looping, full-body idle can start just after the chore wraps. Preserve
-// its first pose through the lead-in, without starting timed overlays early.
+// Hold a full-body idle across a gap at the loop boundary. Some start
+// late, others play a single pose and end before the chore wraps. Timed
+// overlays and fades must still release on their authored intervals.
 bool WorldMotion::holdIdlePose(const CinematicResource &resource, float time, float length) {
 	if (resource.type != CinematicResource::kAnimation || resource.priority != 1 ||
 	    !resource.weights.empty() || resource.intervals.size() != 1)
 		return false;
 	const auto &span = resource.intervals.front();
-	if (!span.looping || time < 0 || time >= span.start || span.start >= resource.duration || span.end != length)
+	const bool lead = span.looping && time >= 0 && time < span.start && span.start < resource.duration && span.end == length;
+	const bool tail = !span.looping && span.start == 0 && span.end == resource.duration && time >= span.end && time < length;
+	if (!lead && !tail)
 		return false;
 	for (const auto &channel : resource.channels) {
 		if (channel.property != kContribution)
@@ -252,9 +255,13 @@ bool WorldMotion::add(uint agent, const Cinematic &clip, uint target, float time
 			if (!state.bound || !clip.activeInterval(index, time))
 				continue;
 		} else if (!blocking && !clip.localTime(index, time, seconds)) {
-			if (depth || priority != kIdlePriority || !state.bound || !holdIdlePose(resource, time, clip.duration()) ||
-			    !clip.localTime(index, resource.intervals.front().start, seconds))
+			if (depth || priority != kIdlePriority || !state.bound || !holdIdlePose(resource, time, clip.duration()))
 				continue;
+			const auto &span = resource.intervals.front();
+			MenuValue value;
+			if (!clip.sampleResource(index, CinematicChannel::kTime, time < span.start ? span.start : span.end, value))
+				continue;
+			seconds = value.components[0] * resource.duration;
 		}
 		MenuValue strength;
 		float amount = contribution;
@@ -486,6 +493,10 @@ bool WorldMotion::speak(uint agent, const PropertySet &props, const CinematicCue
 	if (value(agent, kLipSync, active) ? !active.boolean : (on != props.entries.end() && !on->_value.integer))
 		return true;
 
+	// A voice can have a scene position for sound and subtitles but no
+	// visible character. There is no mouth to animate in that case.
+	if (!actor.bound && actor.mesh.empty() && actor.skeleton.empty())
+		return true;
 	if (!actor.bound)
 		return fail(error, cue.target, "Missing speech skeleton");
 	Common::String table = cue.phonemeTable.empty() ? actor.styleTable : cue.phonemeTable;

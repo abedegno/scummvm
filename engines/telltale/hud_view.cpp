@@ -28,6 +28,7 @@
 #include "telltale/ui_raster.h"
 #include "telltale/ui_text.h"
 #include "telltale/world_texture.h"
+#include "telltale/world_view.h"
 
 namespace Telltale {
 namespace {
@@ -184,7 +185,6 @@ bool HudView::readScene(const ScriptScheduler &scheduler, Scene &scene, Diagnost
 			if (scene.camera >= 0 || !(fov->components[0] >= 1 && fov->components[0] <= 160))
 				return fail(error, agent.name, "Expected a single display camera with a valid field of view");
 			scene.camera = i;
-			scene.fov = fov->components[0];
 			continue;
 		}
 		if (const auto *groups = get(props, kLightGroups, Value::kStringSet)) {
@@ -219,6 +219,11 @@ bool HudView::readScene(const ScriptScheduler &scheduler, Scene &scene, Diagnost
 	}
 	if (scene.camera < 0)
 		return fail(error, scene.name, "Missing display camera");
+	if (scheduler.scenes()[scene.index].animatedOverlay) {
+		scene.models.reset(new WorldView());
+		if (!scene.models->load(*_store, scheduler, scene.index, error))
+			return false;
+	}
 	Common::sort(scene.layers.begin(), scene.layers.end(), [](const Layer &a, const Layer &b) {
 		if (a.order != b.order)
 			return a.order < b.order;
@@ -585,8 +590,11 @@ bool HudView::drawText(const ScriptScheduler &scheduler, Graphics::Surface &fram
 	SceneInlineVector stretch;
 	stretch.x = stretch.y = stretch.z = 1;
 	if (scheduler.textScale(scene.index, agent, stretch) &&
-	    !(stretch.x > 0 && stretch.x <= 20 && stretch.y > 0 && stretch.y <= 20))
+	    !(stretch.x >= 0 && stretch.x <= 20 && stretch.y >= 0 && stretch.y <= 20))
 		return fail(error, name, "Invalid animated text scale");
+	// A button can collapse its caption while keeping the hit plane active.
+	if (!stretch.x || !stretch.y)
+		return true;
 	const float advance = pixel * kerning * stretch.x;
 	const float height = typeface->height * pixel * stretch.y;
 	const float total = height * (1 + (count - 1) * leading);
@@ -644,20 +652,27 @@ bool HudView::drawText(const ScriptScheduler &scheduler, Graphics::Surface &fram
 bool HudView::drawScene(const ScriptScheduler &scheduler, Graphics::Surface &frame, const Scene &scene,
                         Diagnostic &error) {
 	using Value = PropertyValue;
+	const auto &stack = scheduler.scenes()[scene.index].cameraStack;
+	const uint view = stack.empty() ? uint(scene.camera) : stack.back();
 	AgentPose camera;
-	if (!scheduler.worldPose(scene.index, scene.camera, camera, error))
+	if (view >= scene.names.size())
+		return fail(error, scene.name, "Invalid display camera");
+	if (!scheduler.worldPose(scene.index, view, camera, error))
 		return false;
 	camera.rotation = camera.rotation.inverse();
-	float fov = scene.fov;
+	float fov = scalar(scene.properties(scheduler, view), "Field of View", 0);
 	float elapsed;
 	uint32 id;
 	const auto *dialog = scheduler.playingDialog(elapsed, id);
 	MenuValue sample;
-	if (dialog && dialog->sample(scene.names[scene.camera], key("Field of View"), elapsed, sample) && sample.type == MenuValue::kFloat)
+	if (((dialog && dialog->sample(scene.names[view], key("Field of View"), elapsed, sample)) ||
+	     scheduler.timelineSample(scene.index, view, key("Field of View"), sample)) && sample.type == MenuValue::kFloat)
 		fov = sample.components[0];
 	if (!(fov >= 1 && fov <= 160))
 		return fail(error, scene.name, "Invalid display field of view");
 	const float focal = kActiveHeight * .5f / tan(fov * .75f * M_PI / 360.0);
+	if (scene.models && !scene.models->draw(*_store, scheduler, frame, error))
+		return false;
 	bool prepared = false;
 	for (const auto &layer : scene.layers) {
 		const uint i = layer.agent;
@@ -702,7 +717,7 @@ bool HudView::drawScene(const ScriptScheduler &scheduler, Graphics::Surface &fra
 			hit.camera.rotation.transform(hit.camera.position);
 		}
 		const auto *mesh = get(props, key("D3D Mesh"), Value::kD3DMeshHandle);
-		if (!mesh || mesh->string.empty())
+		if (scene.models || !mesh || mesh->string.empty())
 			continue;
 		if (!prepared && scene.name != "fx_overlay") {
 			if (!_raster.begin(frame, viewport(), focal, kNear))

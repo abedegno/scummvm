@@ -74,7 +74,7 @@ bool mixScene(Audio::Mixer *mixer, Common::List<SceneVoice> &voices, const Scrip
 		else
 			++it;
 	}
-	const auto levels = scheduler.audioLevels();
+	const auto levels = scheduler.mixerLevels();
 	for (const auto &track : scheduler.soundTracks()) {
 		if (track.stopped)
 			continue;
@@ -753,8 +753,9 @@ Common::Error TelltaleEngine::playGame(const Common::FSNode &root) {
 			level = (int)(255 * fade.brightness(elapsed) + 0.5f);
 		}
 		inWorld = false;
-		for (uint i = 0; !inMenu && i < scheduler.scenes().size(); ++i) {
-			const auto &entry = scheduler.scenes()[i];
+		// The last visible navigation scene covers any earlier one.
+		for (uint i = scheduler.scenes().size(); !inMenu && i > 0;) {
+			const auto &entry = scheduler.scenes()[--i];
 			// SceneOpen also owns the legal card. Its dedicated presentation
 			// above includes text and the original full-screen fade.
 			if (!entry.active || !entry.world || entry.name == "ui_legal" || entry.hidden || entry.cameraStack.empty())

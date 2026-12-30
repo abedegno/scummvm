@@ -42,6 +42,7 @@ struct CinematicKey {
 };
 
 struct CinematicChannel {
+	static const uint64 kTime = 0x4bd6a30fa6dcd355ULL;
 	static const uint64 kIdle = 0x1a23907d9f49150bULL;
 	static const uint64 kIdleFace = 0x066fa99e785587beULL;
 	static const uint64 kLayer = 0xbbf9e1833857e778ULL;

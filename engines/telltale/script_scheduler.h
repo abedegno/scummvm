@@ -51,6 +51,15 @@ class PoseSource;
 class WorldMotion;
 
 class ScriptScheduler {
+	struct AgentObject;
+	struct AgentSlot {
+		AgentObject *object = nullptr;
+		SceneInlineVector position;
+		SceneInlineQuaternion rotation;
+		int parent = -1;
+		bool parsed = false;
+	};
+
 public:
 	struct LoadingDisplay {
 		virtual ~LoadingDisplay() {}
@@ -62,6 +71,7 @@ public:
 		float music = 1, ambient = 1, effects = 1, voice = 1;
 	};
 	AudioLevels audioLevels() const;
+	AudioLevels mixerLevels() const;
 	struct SoundTrack : SoundPlayback {
 		Common::String name;
 		bool ambient = false;
@@ -94,20 +104,27 @@ public:
 		uint agent, target;
 		SceneInlineVector low, high;
 		Common::String enter, exit;
-		bool inside = false;
+		bool inside = false, multipleTargets = false;
+		bool intersects(const AgentPose &frame, const AgentPose &actor, const PropertySet *props) const;
 	};
 	struct CameraTrack {
-		uint agent = 0, target = 0;
-		float time = -1, dampen = 0;
+		enum Mode { kAim = 2, kPath = 4, kFollow = 8 } mode = kPath;
+		uint agent = 0, target = 0, guide = 0;
+		float time = -1, dampen = 0, distance = 0;
+		SceneInlineVector offset;
 		Cinematic path;
+
+		bool aim(const AgentPose &origin, const AgentPose &actor, AgentPose &camera) const;
 	};
 	struct SceneRegistration {
 		Common::String name;
 		Common::String callback; // Empty when omitted.
 		SceneDefinition definition;
+		mutable Common::Array<AgentSlot> agentSlots;
 		bool active = false;
 		bool hidden = false;
 		bool world = false, prepared = false, removed = false;
+		bool animatedOverlay = false;
 		float timeScale = 1, elapsed = 0;
 		Common::Array<Trigger> triggers;
 		Common::Array<uint> cameras, cameraStack;
@@ -190,6 +207,7 @@ public:
 
 private:
 	friend struct ScriptSchedulerTestAccess;
+	friend struct HudViewTestAccess;
 	friend struct IdleAudioTestAccess;
 	friend struct PropertyHandleTestAccess;
 	friend struct ControllerTestAccess;
@@ -200,7 +218,6 @@ private:
 	using State = Lua50::lua_State;
 	bool initializeEnvironment(Diagnostic &error, const ResourceStore *resources);
 	void resetEnvironment();
-	struct AgentObject;
 	struct ControllerObject;
 	struct Task {
 		uint32 id = 0;
@@ -424,7 +441,8 @@ private:
 		float number = 0;
 		PropertyValue *sound = nullptr;
 		const Common::String *command = nullptr;
-		uint scene = 0, target = 0, trigger = 0;
+		uint scene = 0, trigger = 0;
+		int target = -1;
 		Common::String camera;
 		uint32 id = 0;
 	};
@@ -436,14 +454,18 @@ private:
 	static int sceneBottom(State *state);
 	static int sceneCamera(State *state);
 	static int agentGetCamera(State *state);
+	void prepareCameraScene(State *state, uint scene);
 	static int pushSceneCamera(State *state, uint scene);
 	static int sceneCameraCallback(State *state);
 	static int cameraControl(State *state);
 	static int renderDelay(State *state);
 	bool prepareWorld(uint scene, Diagnostic &error);
 	bool updateCameraTrack(uint scene, uint camera, Diagnostic &error);
+	bool updateCameraPath(uint scene, CameraTrack &track, float elapsed, Diagnostic &error);
+	bool updateCameraAim(uint scene, CameraTrack &track, float elapsed, Diagnostic &error);
 	bool callWorld(const Common::String &name, const WorldEvent &event, uint32 budget, Diagnostic &error);
 	bool changeCamera(uint scene, uint camera, bool pop, bool replace = false);
+	bool authoredProperties(const SceneAgent &agent, PropertySet &values, Diagnostic &error);
 	bool resolveProperties(AgentObject &object, Diagnostic &error);
 	uint _renderDelay = 0;
 	Common::List<AgentObject> _agentObjects; // Stable registry keys and closure addresses.
@@ -515,6 +537,8 @@ private:
 		Common::String name;
 		PropertyValue handle;
 		DialogGraph graph;
+	};
+	struct DialogHistory {
 		Common::HashMap<Common::String, uint32, Common::IgnoreCase_Hash, Common::IgnoreCase_EqualTo> previous;
 		Common::HashMap<uint32, uint32> exchanges;
 	};
@@ -543,6 +567,9 @@ private:
 		bool waiting() const { return conversation && state.phase == ConversationState::kWaiting; }
 	};
 	LanguageCatalog _dialogLanguage;
+	// The Lua handles and graph belong to one script environment, while
+	// consumed exchanges and one-shot topics belong to the game session.
+	Common::HashMap<Common::String, DialogHistory, Common::IgnoreCase_Hash, Common::IgnoreCase_EqualTo> _dialogHistory;
 	Common::List<DialogFile> _dialogFiles;
 	Common::List<DialogPlayback> _dialogs;
 	uint32 _lastDialogId = 0;
@@ -561,11 +588,14 @@ private:
 	                      uint scene, Diagnostic &error);
 	bool advanceConversation(DialogPlayback &dialog, uint32 budget, Diagnostic &error);
 	bool selectDialogCamera(DialogPlayback &dialog, int camera);
+	bool selectDialogCamera(DialogPlayback &dialog, const Common::String &name, Diagnostic &error);
 	bool sampleDialog(DialogPlayback &dialog, Diagnostic &error);
 	bool updateDialogs(uint32 budget, Diagnostic &error);
 	bool dialogScript(const Common::String &script, const Common::String &name, uint32 budget, Diagnostic &error);
 	bool attachDialog(DialogPlayback &dialog, AgentObject &child, const AgentObject &parent, Diagnostic &error);
+	bool commitDialogActions(const DialogPlayback &dialog, Diagnostic &error);
 	bool finishExchange(DialogPlayback &dialog, uint32 budget, Diagnostic &error);
+	bool applyDialogBlocking(uint scene, const Cinematic &clip, Diagnostic &error);
 	bool updateExchange(DialogPlayback &dialog, uint32 budget, Diagnostic &error);
 	struct ControllerObject {
 		uint32 dialogId = 0, playback = 0;
@@ -606,6 +636,7 @@ private:
 	static int controllerFadeTo(State *state);
 	static int controllerIsPlaying(State *state);
 	static int controllerStop(State *state);
+	static int controllerKill(State *state);
 	static int controllerWait(State *state);
 	static int controllerGetLength(State *state);
 	static int controllerSetScene(State *state);
@@ -614,6 +645,12 @@ private:
 	AgentObject *_selectedGameLogicAgent = nullptr;
 	Common::String _logicScene;
 	Common::HashMap<Common::String, PropertySet> _logicState;
+	// Explicit dialog actions and final visibility carry over. Transient poses
+	// and camera properties belong to the current scene instance.
+	typedef Common::HashMap<Common::String, PropertySet> AgentActions;
+	Common::HashMap<Common::String, AgentActions> _worldActions;
+	uint _worldActionCount = 0;
+	static const uint64 kActionVisible = 0x9c3c5c9dcb9e790eULL;
 	AgentObject *namedAgent(State *state);
 	AgentObject *argumentAgent(State *state);
 	AgentObject *agentObject(uint scene, uint agent);
@@ -670,6 +707,7 @@ private:
 	static int agentSetWorldRot(State *state);
 	bool detach(AgentObject &object);
 	bool rotation(AgentObject &object, bool world, bool write, SceneInlineVector &euler);
+	AgentSlot &agentSlot(uint scene, uint agent) const;
 	const AgentObject *existingAgent(uint scene, uint agent) const;
 	bool parentIndex(uint scene, uint agent, const SceneInlineTransform &transform, int &result) const;
 	bool resolvePose(uint scene, uint agent, int forbidden, AgentPose &result, Diagnostic &error, const PoseSource *motion = nullptr) const;

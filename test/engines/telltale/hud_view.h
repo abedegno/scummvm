@@ -29,6 +29,35 @@
 #include "telltale/hud_view.h"
 #include "telltale/script_scheduler.h"
 
+namespace Telltale {
+
+struct HudViewTestAccess {
+	static void collapseLabel(ScriptScheduler &scheduler) {
+		uint scene, agent;
+		if (!scheduler.activeAgent("label", 5, scene, agent))
+			return;
+		scheduler._controllers.emplace_back();
+		auto &timeline = scheduler._controllers.back().timeline;
+		auto &targets = const_cast<Common::Array<CinematicTarget> &>(timeline.clip.targets());
+		auto &resources = const_cast<Common::Array<CinematicResource> &>(timeline.clip.resources());
+		targets.emplace_back();
+		targets[0].name = "label";
+		targets[0].resources.push_back(0);
+		resources.emplace_back();
+		resources[0].channels.emplace_back();
+		auto &channel = resources[0].channels[0];
+		channel.property = 0x9808c3612c17497cULL;
+		channel.keys.emplace_back();
+		auto &scale = channel.keys[0].value;
+		scale.type = MenuValue::kVector;
+		scale.components[0] = 0;
+		scale.components[1] = scale.components[2] = 1;
+		timeline.bindings.push_back({0, scheduler.agentObject(scene, agent)});
+	}
+};
+
+} // End of namespace Telltale
+
 class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 	using Bytes = Telltale::ByteBuffer;
 	using Scheduler = Telltale::ScriptScheduler;
@@ -63,7 +92,7 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 		data.push_back(Bytes((const byte *)s, strlen(s)));
 	}
 
-	static Bytes property() {
+	static Bytes property(bool empty = false) {
 		using namespace TelltaleFixtures;
 		Bytes p((const byte *)"ERTM", 4);
 		word(p, 4);
@@ -73,6 +102,11 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 		symbol(p, "Vector2"); word(p, 0x6dfc6c4c);
 		word(p, 1); word(p, 0); word(p, 0);
 		const uint block = p.size();
+		if (empty) {
+			word(p, 8);
+			word(p, 0);
+			return p;
+		}
 		word(p, 0);
 		word(p, 4);
 		symbol(p, "Vector2"); word(p, 1);
@@ -158,13 +192,15 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 	struct Store : Telltale::ResourceStore {
 		Bytes archive;
 
-		bool overlay(Scheduler &scheduler, Diagnostic &error) {
+		bool overlay(Scheduler &scheduler, Diagnostic &error, bool examine = false) {
 			using namespace TelltaleFixtures;
 			Bytes scene((const byte *)"ERTM", 4);
 			word(scene, 6);
 			scene.resize(scene.size() + 72, 1);
 			scene.push_back('0');
-			text(scene, "fx_overlay.scene");
+			const char *filename = examine ? "ui_examine.scene" : "fx_overlay.scene";
+			const char *properties = examine ? "module_skeleton.prop" : "tile.prop";
+			text(scene, filename);
 			word(scene, 0);
 			scene.resize(scene.size() + 17, 0);
 			const uint body = scene.size();
@@ -173,7 +209,7 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 			Bytes camera = pose(true);
 			symbol(camera, "float"); word(camera, 1);
 			symbol(camera, "Field of View"); word(camera, 0x42700000);
-			agent(scene, "camera", camera);
+			agent(scene, "camera", camera, examine ? "cam_ui.prop" : nullptr);
 			Bytes light = pose(false);
 			WRITE_LE_UINT32(light.data(), 7);
 			key(light, 0x2fd428e74998c3f7ULL); word(light, 1);
@@ -201,10 +237,10 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 			key(tile, 0x4f1b64d81fc60325ULL); word(tile, 1);
 			key(tile, 0x75b067212f5922a9ULL); word(tile, 1);
 			text(tile, "Bark.d3dtx"); text(tile, "edge");
-			agent(scene, "tile", tile, "tile.prop");
+			agent(scene, "tile", tile, properties);
 			WRITE_LE_UINT32(scene.data() + body, scene.size() - body);
 
-			const Bytes mesh = TelltaleWorldMeshTestSuite::vignette();
+			const Bytes mesh = examine ? TelltaleWorldMeshTestSuite::displayQuad() : TelltaleWorldMeshTestSuite::vignette();
 			const Bytes image = ramp();
 			Bytes props((const byte *)"ERTM", 4);
 			word(props, 2);
@@ -213,12 +249,16 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 			for (uint32 n : {1u, 0u, 0u, 8u, 0u})
 				word(props, n);
 			Bytes table;
-			word(table, 0); word(table, 4);
-			record(table, "fx_overlay.scene", 0, scene.size());
+			word(table, 0); word(table, examine ? 5 : 4);
+			record(table, filename, 0, scene.size());
 			record(table, "Square.d3dmesh", scene.size(), mesh.size());
 			record(table, "Bark.d3dtx", scene.size() + mesh.size(), image.size());
-			record(table, "tile.prop", scene.size() + mesh.size() + image.size(), props.size());
-			const uint32 length = scene.size() + mesh.size() + image.size() + props.size();
+			record(table, properties, scene.size() + mesh.size() + image.size(), props.size());
+			uint32 length = scene.size() + mesh.size() + image.size() + props.size();
+			if (examine) {
+				record(table, "cam_ui.prop", length, props.size());
+				length += props.size();
+			}
 			for (uint32 n : {7u, 0u, 2u, 1u, 0u, length, 0u, 0u, 1u, 1u, 1u, table.size()})
 				word(archive, n);
 			archive.push_back(table);
@@ -226,6 +266,8 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 			archive.push_back(mesh);
 			archive.push_back(image);
 			archive.push_back(props);
+			if (examine)
+				archive.push_back(props);
 			return mount("test", TelltaleFixtures::open(archive, error), error) && scheduler.initialize(error, this);
 		}
 
@@ -248,9 +290,11 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 			if (joystick) {
 				symbol(camera, "Clip Plane - Near"); word(camera, 0x446d8000); // 950
 			}
-			agent(scene, joystick ? "cam_joymouse" : "cam_ui_main", camera);
-			if (examine)
-				agent(scene, "alternate", camera);
+			agent(scene, joystick ? "cam_joymouse" : "cam_ui_main", camera, examine ? "cam_ui.prop" : nullptr);
+			if (examine) {
+				WRITE_LE_UINT32(camera.data() + camera.size() - 4, 0x41700000); // 15 degree close-up.
+				agent(scene, "alternate", camera, "cam_ui.prop");
+			}
 			for (bool clickable : {false, true}) {
 				Bytes hit = pose(false, true, clickable);
 				if (malformed && !clickable)
@@ -271,17 +315,21 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 			WRITE_LE_UINT32(space + 8, 0x3f800000);
 			const Bytes props = property();
 			Bytes table;
-			word(table, 0); word(table, 3);
+			word(table, 0); word(table, examine ? 4 : 3);
 			record(table, filename, 0, scene.size());
 			record(table, "label.prop", scene.size(), props.size());
 			record(table, "test.font", scene.size() + props.size(), font.size());
-			const uint32 length = scene.size() + props.size() + font.size();
+			const Bytes camProps = examine ? property(true) : Bytes();
+			if (examine)
+				record(table, "cam_ui.prop", scene.size() + props.size() + font.size(), camProps.size());
+			const uint32 length = scene.size() + props.size() + font.size() + camProps.size();
 			for (uint32 n : {7u, 0u, 2u, 1u, 0u, length, 0u, 0u, 1u, 1u, 1u, table.size()})
 				word(archive, n);
 			archive.push_back(table);
 			archive.push_back(scene);
 			archive.push_back(props);
 			archive.push_back(font);
+			archive.push_back(camProps);
 			return mount("test", TelltaleFixtures::open(archive, error), error) && scheduler.initialize(error, this);
 		}
 	};
@@ -330,10 +378,45 @@ public:
 		TS_ASSERT(scheduler.activateScene("ui_examine", error));
 		TS_ASSERT(view.drawOverlay(scheduler, frame.surface, error));
 		TS_ASSERT_EQUALS(view.pick(512, 384), "button");
+		TS_ASSERT(view.pick(675, 384).empty());
+		TS_ASSERT(run(scheduler, "CameraPush('alternate')"));
+		TS_ASSERT(view.drawOverlay(scheduler, frame.surface, error));
+		TS_ASSERT_EQUALS(view.pick(675, 384), "button");
+		TS_ASSERT(run(scheduler, "CameraPop('alternate')"));
+		TS_ASSERT(view.drawOverlay(scheduler, frame.surface, error));
+		TS_ASSERT(view.pick(675, 384).empty());
 		TS_ASSERT(run(scheduler, "SceneRemove('ui_examine')"));
 		TS_ASSERT(scheduler.applySceneRemovals(error));
 		TS_ASSERT(view.drawOverlay(scheduler, frame.surface, error));
 		TS_ASSERT(view.pick(512, 384).empty());
+	}
+
+	void test_animated_examine_scene_composites_mesh_without_erasing_world() {
+		Store store;
+		Scheduler scheduler;
+		View view;
+		Diagnostic error;
+		Frame frame;
+		TS_ASSERT(store.overlay(scheduler, error, true));
+		TS_ASSERT(view.load(store, scheduler, error));
+		TS_ASSERT(run(scheduler, "SceneAdd('ui_examine')"));
+		TS_ASSERT(scheduler.activateScene("ui_examine", error));
+		TS_ASSERT(scheduler.scenes()[0].animatedOverlay);
+		TS_ASSERT(run(scheduler, "CameraPush('camera')"));
+		TSM_ASSERT(error.detail.c_str(), view.drawOverlay(scheduler, frame.surface, error));
+		TS_ASSERT_EQUALS(frame.red(4, 4), 64);
+		uint changed = 0;
+		for (int y = 96; y < 672; y += 8)
+			for (int x = 0; x < 1024; x += 8)
+				if (frame.red(x, y) != 64)
+					++changed;
+		TS_ASSERT(changed > 0);
+		TS_ASSERT(changed < 1024 * 576 / 64);
+		TS_ASSERT(run(scheduler, "SceneRemove('ui_examine')"));
+		TS_ASSERT(scheduler.applySceneRemovals(error));
+		frame.clear();
+		TS_ASSERT(view.drawOverlay(scheduler, frame.surface, error));
+		TS_ASSERT_EQUALS(frame.red(512, 384), 64);
 	}
 
 	void test_camera_facing_mask_precedes_inventory_and_tracks_live_alpha() {
@@ -453,6 +536,24 @@ public:
 		TS_ASSERT(run(scheduler, "AgentHide(AgentFind('label'), true)"));
 		TS_ASSERT(view.draw(scheduler, frame.surface, error));
 		TS_ASSERT_EQUALS(frame.red(514, 384), 64);
+	}
+
+	void test_collapsed_label_leaves_the_button_clickable() {
+		Store store;
+		Scheduler scheduler;
+		View view;
+		Diagnostic error;
+		Frame frame;
+		TS_ASSERT(store.setup(scheduler, error));
+		TS_ASSERT(activate(scheduler, error));
+		TS_ASSERT(view.load(store, scheduler, error));
+		TS_ASSERT(view.draw(scheduler, frame.surface, error));
+		TS_ASSERT_EQUALS(frame.red(514, 381), 255);
+		Telltale::HudViewTestAccess::collapseLabel(scheduler);
+		frame.clear();
+		TSM_ASSERT(error.detail.c_str(), view.draw(scheduler, frame.surface, error));
+		TS_ASSERT_EQUALS(frame.red(514, 381), 64);
+		TS_ASSERT_EQUALS(view.pick(512, 384), "button");
 	}
 
 	void test_script_created_display_is_clipped_and_removed() {

@@ -251,6 +251,27 @@ bool readDatabase(const ByteBuffer &bytes, Common::Array<LanguageEntry> &entries
 
 } // End of anonymous namespace
 
+bool LanguageEntry::displayText(Common::String &out) const {
+	out.clear();
+	// Stage directions and expression changes remain in the raw entry.
+	char close = 0;
+	for (char c : text) {
+		if (c == '[' || c == '{') {
+			if (close)
+				return false;
+			close = c == '[' ? ']' : '}';
+		} else if (c == ']' || c == '}') {
+			if (c != close)
+				return false;
+			close = 0;
+		} else if (!close) {
+			out += c;
+		}
+	}
+	out.trim();
+	return !close;
+}
+
 bool LanguageCatalog::parse(const ByteBuffer &bytes, Diagnostic &error) {
 	error.clear();
 	Common::Array<LanguageEntry> entries;
