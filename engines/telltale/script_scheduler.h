@@ -592,7 +592,9 @@ private:
 	bool sampleDialog(DialogPlayback &dialog, Diagnostic &error);
 	bool updateDialogs(uint32 budget, Diagnostic &error);
 	bool dialogScript(const Common::String &script, const Common::String &name, uint32 budget, Diagnostic &error);
-	bool attachDialog(DialogPlayback &dialog, AgentObject &child, const AgentObject &parent, Diagnostic &error);
+	bool attachDialog(DialogPlayback &dialog, AgentObject &child, const AgentObject *parent, Diagnostic &error);
+	bool stageDialogAttachment(DialogPlayback &dialog, AgentObject &child, const Common::String &parent,
+	                           bool attachRoot, Diagnostic &error);
 	bool commitDialogActions(const DialogPlayback &dialog, Diagnostic &error);
 	bool finishExchange(DialogPlayback &dialog, uint32 budget, Diagnostic &error);
 	bool applyDialogBlocking(uint scene, const Cinematic &clip, Diagnostic &error);
@@ -630,6 +632,8 @@ private:
 	static int choreGetAgents(State *state);
 	static int chorePlay(State *state);
 	static int chorePlayAndWait(State *state);
+	static bool signedChorePriority(State *state, int index, int &priority);
+	static int waitForController(State *state);
 	static int playAnimation(State *state);
 	static int controllerGetTime(State *state);
 	static int controllerGetContribution(State *state);

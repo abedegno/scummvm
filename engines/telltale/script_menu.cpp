@@ -224,13 +224,16 @@ int ScriptScheduler::chorePlayAndWait(State *state) {
 	ScriptScheduler &scheduler = owner(state);
 	const bool legal = lua_type(state, 1) == LUA_TSTRING && lua_strlen(state, 1) == 8 &&
 	                   !memcmp(lua_tostring(state, 1), "ui_legal", 8);
+	if (lua_gettop(state) == 2 && lua_type(state, 1) == LUA_TSTRING && lua_type(state, 2) == LUA_TNUMBER) {
+		int priority = 0;
+		if (!signedChorePriority(state, 2, priority))
+			return luaL_error(state, "ChorePlayAndWait expects a signed integer priority");
+		playTimeline(state, priority);
+		return waitForController(state);
+	}
 	if (lua_gettop(state) == 4 || (lua_gettop(state) == 1 && lua_type(state, 1) == LUA_TSTRING && !legal)) {
 		chorePlay(state);
-		// A blocking call never exposes its controller to Lua.
-		scheduler._controllers.back().privateWait = true;
-		lua_replace(state, 1);
-		lua_settop(state, 1);
-		return controllerWait(state);
+		return waitForController(state);
 	}
 	if (lua_gettop(state) != 1 || !scheduler._resources)
 		return luaL_error(state, "ChorePlayAndWait expects a single chore and mounted resources");
@@ -241,8 +244,7 @@ int ScriptScheduler::chorePlayAndWait(State *state) {
 		return luaL_error(state, "ChorePlayAndWait expects a chore name or an active Chore property");
 	if (source && scheduler._scenes[scheduler.propertyOwner(source)->scene].name != "ui_menu") {
 		playTimeline(state);
-		lua_replace(state, 1);
-		return controllerWait(state);
+		return waitForController(state);
 	}
 
 	char message[256] = {};

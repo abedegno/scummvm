@@ -122,13 +122,19 @@ struct DialogCallbackTestAccess {
 	}
 
 	static bool stageBlocking(ScriptScheduler &scheduler, const char *name, const char *parent, Diagnostic &error) {
-		uint scene, actor, other, index;
-		if (!scheduler.activeAgent(name, strlen(name), scene, actor) ||
-		    !scheduler.activeAgent(parent, strlen(parent), other, index) || scene != other)
+		uint scene, actor;
+		if (!scheduler.activeAgent(name, strlen(name), scene, actor))
 			return false;
 		auto &child = *scheduler.agentObject(scene, actor);
-		auto &target = *scheduler.agentObject(other, index);
-		return scheduler.attachDialog(scheduler._dialogs.back(), child, target, error);
+		return scheduler.stageDialogAttachment(scheduler._dialogs.back(), child, parent, true, error);
+	}
+
+	static bool stageJointAttachment(ScriptScheduler &scheduler, const char *name, const char *parent, Diagnostic &error) {
+		uint scene, actor;
+		if (!scheduler.activeAgent(name, strlen(name), scene, actor))
+			return false;
+		auto &child = *scheduler.agentObject(scene, actor);
+		return scheduler.stageDialogAttachment(scheduler._dialogs.back(), child, parent, false, error);
 	}
 
 	static bool finish(ScriptScheduler &scheduler, bool cancelled, Diagnostic &error) {
@@ -174,6 +180,8 @@ struct ProjectOptionTestAccess {
 };
 
 struct PropertyHandleTestAccess {
+	static uint inputMapperCount(const ScriptScheduler &scheduler) { return scheduler._mappers.size(); }
+
 	static void rememberConversation(ScriptScheduler &scheduler) {
 		auto &history = scheduler._dialogHistory["port.dlg"];
 		history.exchanges[21] = 55;
@@ -2833,10 +2841,46 @@ public:
 		)lua", "released", 600, id);
 		TSM_ASSERT(check.error.detail.c_str(), check.status == Status::Complete);
 		Access::addPlayback(scheduler);
+		TS_ASSERT(Access::stageBlocking(scheduler, "child", "nothing", error));
+		TS_ASSERT(scheduler.startAuthored(R"lua(
+			assert(AgentGetParent('child')==nil)
+			rootPose=AgentGetWorldPos('child')
+		)lua", "root staged", 300, id).status == Status::Complete);
+		TS_ASSERT(Access::finish(scheduler, false, error));
+		auto rootCheck = scheduler.startAuthored(R"lua(
+			assert(AgentGetParent('child')==AgentFind('parent'))
+			local p=AgentGetWorldPos('child')
+			assert(math.abs(p.x-rootPose.x)<0.0001 and math.abs(p.y-rootPose.y)<0.0001 and math.abs(p.z-rootPose.z)<0.0001)
+		)lua", "root restored", 400, id);
+		TSM_ASSERT(rootCheck.error.detail.c_str(), rootCheck.status == Status::Complete);
+		Access::addPlayback(scheduler);
 		TS_ASSERT(Access::stageBlocking(scheduler, "child", "other", error));
 		TS_ASSERT(scheduler.startAuthored("AgentDetach('child')", "override", 100, id).status == Status::Complete);
 		TS_ASSERT(Access::finish(scheduler, true, error));
 		TS_ASSERT(scheduler.startAuthored("assert(not AgentGetParent('child'))", "cancelled", 200, id).status == Status::Complete);
+	}
+
+	void testDialogJointAttachmentsKeepParentValidation() {
+		using Access = Telltale::DialogCallbackTestAccess;
+		auto scene = hideScene();
+		mountScenes(false, "unused", false, nullptr, nullptr, false, &scene);
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic') SceneAdd('ui_main')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		TS_ASSERT(scheduler.activateScene("ui_main", error));
+		Access::addPlayback(scheduler);
+		TS_ASSERT(Access::stageJointAttachment(scheduler, "child", "parent", error));
+		TS_ASSERT(!Access::stageJointAttachment(scheduler, "child", "missing", error));
+		TS_ASSERT_EQUALS(error.code, "dialog.playback");
+		TS_ASSERT(error.detail.contains("Unknown dialog attachment parent"));
+		error = Telltale::Diagnostic();
+		TS_ASSERT(!Access::stageJointAttachment(scheduler, "child", "ui_cursor", error));
+		TS_ASSERT_EQUALS(error.code, "dialog.playback");
+		TS_ASSERT(error.detail.contains("is in another scene"));
+		error = Telltale::Diagnostic();
+		TS_ASSERT(!Access::stageJointAttachment(scheduler, "child", "nothing", error));
+		TS_ASSERT_EQUALS(error.code, "dialog.playback");
+		TS_ASSERT(error.detail.contains("Joint attachment has no parent"));
 	}
 
 	void testDialogControllerIsScopedToOnePlayback() {
@@ -5330,6 +5374,69 @@ public:
 			"local h=AgentGetProperties('logic_hints')['Handle<Chore>'] "
 			"assert(not pcall(ChorePlay,h,100,'default','logic_hints'))",
 			"invalid-chore-controller", 300, id);
+		TS_ASSERT_EQUALS(result.error.detail, "");
+		TS_ASSERT(result.status == Status::Complete);
+		TS_ASSERT_EQUALS(Telltale::ControllerTestAccess::count(scheduler), 0u);
+	}
+	void testPlayAnimationAddsTheDefaultExtensionOnlyToStems() {
+		mountScenes();
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		const auto result = scheduler.startAuthored(R"lua(
+			local actor=AgentFind('logic_hints')
+			local ok,msg=pcall(PlayAnimation,actor,'missingAnimation',100)
+			assert(not ok and string.find(msg,'missingAnimation.anm:'))
+			ok,msg=pcall(PlayAnimation,actor,'missingAnimation.anim',100)
+			assert(not ok and string.find(msg,'Invalid animation filename'))
+		)lua", "animation-extension", 700, id);
+		TS_ASSERT_EQUALS(result.error.detail, "");
+		TS_ASSERT(result.status == Status::Complete);
+		TS_ASSERT_EQUALS(Telltale::ControllerTestAccess::count(scheduler), 0u);
+	}
+	void testInputMapperAddsTheDefaultExtensionOnlyToStems() {
+		mountScenes();
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		const auto result = scheduler.startAuthored(R"lua(
+			InputMapperActivate('fixture')
+			assert(InputMapperIsActive('fixture'))
+			assert(InputMapperIsActive('fixture.imap'))
+			InputMapperActivate('fixture.imap')
+			assert(InputMapperIsActive('fixture'))
+			InputMapperDeactivate('fixture')
+			assert(not InputMapperIsActive('fixture.imap'))
+			InputMapperActivate('fixture')
+			assert(InputMapperIsActive('fixture.imap'))
+			InputMapperDeactivate('fixture.imap')
+			assert(not InputMapperIsActive('fixture'))
+			local ok,msg=pcall(InputMapperActivate,'missingMapper.map')
+			assert(not ok and string.find(msg,'Invalid input mapper name'))
+		)lua", "input-map-extension", 700, id);
+		TS_ASSERT_EQUALS(result.error.detail, "");
+		TS_ASSERT(result.status == Status::Complete);
+		TS_ASSERT_EQUALS(Telltale::PropertyHandleTestAccess::inputMapperCount(scheduler), 1u);
+	}
+	void testChorePlayAndWaitDistinguishesPriorityFromResourceErrors() {
+		mountScenes();
+		mountPlayableChore();
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		auto result = scheduler.startAuthored(R"lua(
+			local ok,msg=pcall(ChorePlayAndWait,'fixture',101)
+			assert(not ok and string.find(msg,'ChorePlay: fixture: unsupported_chore_track'),msg)
+			ok,msg=pcall(ChorePlayAndWait,'fixture.txt',101)
+			assert(not ok and string.find(msg,'ChorePlay: fixture.txt:'),msg)
+			local function check(priority)
+				local ok,msg=pcall(ChorePlayAndWait,'fixture',priority)
+				assert(not ok and string.find(msg,'signed integer priority'))
+			end
+			for _,bad in ipairs({-100001,100001,-0.5,1/0,-1/0,0/0}) do check(bad) end
+			local h=AgentGetProperties('logic_hints')['Handle<Chore>']
+			assert(not pcall(ChorePlayAndWait,h,-1))
+		)lua", "chore-wait-priority", 700, id);
 		TS_ASSERT_EQUALS(result.error.detail, "");
 		TS_ASSERT(result.status == Status::Complete);
 		TS_ASSERT_EQUALS(Telltale::ControllerTestAccess::count(scheduler), 0u);

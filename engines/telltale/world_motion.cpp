@@ -218,7 +218,10 @@ bool WorldMotion::add(uint agent, const Cinematic &clip, uint target, float time
 	// internal blocking priority must not outrank the parent's own keys.
 	state.tracks.push_back({&clip, target, time, contribution, priority});
 	const auto &binding = clip.targets()[target];
-	if (!binding.parent.empty() && (state.parent < 0 || priority >= state.parentPriority)) {
+	// Authored exchanges use "nothing" to keep an actor in scene-root space
+	// while its choreography temporarily detaches it from its scene parent.
+	if (!binding.parent.empty() && !binding.parent.equalsIgnoreCase("nothing") &&
+	    (state.parent < 0 || priority >= state.parentPriority)) {
 		uint parent = findAgent(binding.parent);
 		// Reused actions can name the mesh root as the parent even
 		// though the scene has several instances of that mesh.

@@ -118,15 +118,17 @@ int ScriptScheduler::playAnimation(State *state) {
 	char message[256] = {};
 	ControllerObject *controller = nullptr;
 	{
-		const Common::String name(lua_tostring(state, 2), lua_strlen(state, 2));
+		Common::String name(lua_tostring(state, 2), lua_strlen(state, 2));
 		Diagnostic error;
 		Common::String archive;
 		ByteBuffer bytes;
 		AnimationClip clip;
+		if (!name.contains('.') && name.size() <= 251)
+			name += ".anm";
 		if (!Internal::isAsciiResourceName(name) || !name.hasSuffixIgnoreCase(".anm")) {
 			Common::strlcpy(message, "Invalid animation filename", sizeof(message));
 		} else if (!scheduler._resources->read(Common::Path(name), bytes, archive, error, 1024 * 1024) ||
-				!clip.parse(bytes, name, error)) {
+				!clip.parse(bytes, name, error, AnimationClip::kArchiveName)) {
 			Common::sprintf_s(message, "%s: %s", name.c_str(), error.detail.c_str());
 		} else if (bytes.size() > scheduler._controllerByteLimit ||
 				scheduler._controllerRetainedBytes > scheduler._controllerByteLimit - bytes.size()) {

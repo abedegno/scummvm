@@ -480,7 +480,8 @@ public:
 		const Layer layer = {key(11, 0, 2, 0)};
 		TS_ASSERT(pose.apply(layer, .5f, {mask("Arm", 20), mask("body", -10)}, e));
 		TS_ASSERT(pose.apply(layer, .5f, {mask("Arm", -20)}, e));
-		TS_ASSERT(!pose.apply(layer, .5f, {mask("Arm", 21)}, e));
+		TS_ASSERT(pose.apply(layer, .5f, {mask("Arm", -30)}, e));
+		TS_ASSERT(!pose.apply(layer, .5f, {mask("Arm", 101)}, e));
 	}
 
 	void testSignedGroupWeightsAndOrderedPartialLayers() {

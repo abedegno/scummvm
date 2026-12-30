@@ -529,8 +529,6 @@ int ScriptScheduler::choreGetAgents(State *state) {
 			name = lua_tostring(state, 1);
 		else if (source)
 			name = source->string;
-		if (!name.empty() && !name.hasSuffixIgnoreCase(".chore"))
-			name += ".chore";
 		parsed = (name.empty() ? loadedChore(state, chore) : scheduler.readChore(name, chore, error)) &&
 		         clip.parse(chore, error);
 		if (parsed) {
@@ -564,8 +562,6 @@ int ScriptScheduler::playTimeline(State *state, int priority, AgentObject *repla
 			name = source->string;
 		else if (named)
 			name = lua_tostring(state, 1);
-		if (!name.empty() && !name.hasSuffixIgnoreCase(".chore"))
-			name += ".chore";
 		if (!(name.empty() ? loadedChore(state, chore) : scheduler.readChore(name, chore, error)) ||
 				!scheduler.bindTimeline(timeline, chore, error, replacement)) {
 			Common::sprintf_s(message, "ChorePlay: %s: %s: %s", name.empty() ? chore.filename.c_str() : name.c_str(), error.code.c_str(), error.detail.c_str());

@@ -26,6 +26,19 @@
 namespace Telltale {
 using namespace Lua50;
 
+namespace {
+
+bool normalizeInputMapName(const Common::String &source, Common::String &name) {
+	if (source.empty())
+		return false;
+	name = source;
+	if (!name.contains('.') && name.size() <= 250)
+		name += ".imap";
+	return Internal::isAsciiResourceName(name) && name.hasSuffixIgnoreCase(".imap");
+}
+
+} // End of anonymous namespace
+
 char ScriptScheduler::eventFactoryKey;
 
 int ScriptScheduler::agentGetScene(State *state) {
@@ -117,25 +130,34 @@ int ScriptScheduler::inputMapperIsActive(State *state) {
 			(lua_type(state, 1) != LUA_TSTRING || !lua_strlen(state, 1) ||
 			 lua_strlen(state, 1) > 255 || memchr(lua_tostring(state, 1), 0, lua_strlen(state, 1))))
 		return luaL_error(state, "Expected an active mapper handle or name");
-	bool enabled = false;
-	for (const auto &mapper : scheduler._mappers) {
-		if (mapper.scene == (agent ? int(agent->scene) : -1) &&
-				mapper.map.name().equalsIgnoreCase(value ? value->string.c_str() : lua_tostring(state, 1))) {
-			enabled = mapper.enabled;
-			break;
+	bool enabled = false, valid = true;
+	{
+		Common::String name;
+		valid = agent ? normalizeInputMapName(value->string, name) :
+			normalizeInputMapName(Common::String(lua_tostring(state, 1), lua_strlen(state, 1)), name);
+		if (valid) {
+			for (const auto &mapper : scheduler._mappers) {
+				if (mapper.scene == (agent ? int(agent->scene) : -1) && mapper.map.name().equalsIgnoreCase(name)) {
+					enabled = mapper.enabled;
+					break;
+				}
+			}
 		}
 	}
+	if (!valid)
+		return luaL_error(state, "Invalid input map name");
 	lua_pushboolean(state, enabled);
 	return 1;
 }
 
 bool ScriptScheduler::setInputMap(const Common::String &name, int scene, bool enabled, Diagnostic &error) {
-	if (!_resources || !Internal::isAsciiResourceName(name)) {
+	Common::String mapName;
+	if (!_resources || !normalizeInputMapName(name, mapName)) {
 		error.detail = "Invalid input mapper name";
 		return false;
 	}
 	for (auto &binding : _mappers) {
-		if (binding.scene == scene && binding.map.name().equalsIgnoreCase(name)) {
+		if (binding.scene == scene && binding.map.name().equalsIgnoreCase(mapName)) {
 			binding.enabled = enabled;
 			return true;
 		}
@@ -148,7 +170,7 @@ bool ScriptScheduler::setInputMap(const Common::String &name, int scene, bool en
 	Mapper binding;
 	binding.scene = scene;
 	binding.enabled = enabled;
-	if (!binding.map.load(*_resources, name, error))
+	if (!binding.map.load(*_resources, mapName, error))
 		return false;
 	_mappers.push_back(binding);
 	return true;

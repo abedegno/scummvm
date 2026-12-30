@@ -38,6 +38,25 @@
 namespace Telltale {
 using namespace Lua50;
 
+static bool normalizeChoreName(const Common::String &input, Common::String &name, Diagnostic &error) {
+	name = input;
+	if (name.empty() || name.size() > 255 || (name.contains('.') && !name.hasSuffixIgnoreCase(".chore"))) {
+		error.code = "chore.name";
+		error.resource = input;
+		error.detail = "Expected a flat chore name or .chore filename";
+		return false;
+	}
+	if (!name.contains('.'))
+		name += ".chore";
+	if (!Internal::isAsciiResourceName(name) || !name.hasSuffixIgnoreCase(".chore")) {
+		error.code = "chore.name";
+		error.resource = input;
+		error.detail = "Invalid chore filename";
+		return false;
+	}
+	return true;
+}
+
 bool ScriptScheduler::initialize(Diagnostic &error, const ResourceStore *resources) {
 	reset();
 	return initializeEnvironment(error, resources);
@@ -2843,17 +2862,37 @@ int ScriptScheduler::pushControllerTable(State *state) {
 	return 1;
 }
 
+bool ScriptScheduler::signedChorePriority(State *state, int index, int &priority) {
+	if (lua_type(state, index) != LUA_TNUMBER)
+		return false;
+	const double value = lua_tonumber(state, index);
+	uint64 bits;
+	memcpy(&bits, &value, sizeof(bits));
+	if ((bits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL ||
+	    value < -100000 || value > 100000 || value != int(value))
+		return false;
+	priority = int(value);
+	return true;
+}
+
+int ScriptScheduler::waitForController(State *state) {
+	auto &scheduler = owner(state);
+	if (scheduler._controllers.empty())
+		return luaL_error(state, "ChorePlayAndWait did not create a controller");
+	scheduler._controllers.back().privateWait = true;
+	lua_replace(state, 1);
+	lua_settop(state, 1);
+	return controllerWait(state);
+}
+
 int ScriptScheduler::chorePlay(State *state) {
 	if (lua_gettop(state) == 2 && lua_istable(state, 1) && propertyHandle(state, 1)) {
 		// Ambient look controls use a negative priority beneath scripted
 		// gestures. The property remains bound to its owning scene.
-		const double priority = lua_tonumber(state, 2);
-		uint64 bits;
-		memcpy(&bits, &priority, sizeof(bits));
-		if (lua_type(state, 2) != LUA_TNUMBER || (bits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL ||
-		    priority < -100000 || priority > 100000 || priority != int(priority))
+		int priority = 0;
+		if (!signedChorePriority(state, 2, priority))
 			return luaL_error(state, "Expected a signed integer chore priority");
-		return playTimeline(state, int(priority));
+		return playTimeline(state, priority);
 	}
 	if (lua_gettop(state) == 1 && lua_type(state, 1) == LUA_TSTRING)
 		return playTimeline(state);
@@ -3320,7 +3359,9 @@ int ScriptScheduler::preLoad(State *state) {
 	{
 		Diagnostic error;
 		ChoreDefinition chore;
-		if (ChoreReader::load(*scheduler._resources, lua_tostring(state, 1), chore, error))
+		Common::String name;
+		if (normalizeChoreName(Common::String(lua_tostring(state, 1), lua_strlen(state, 1)), name, error) &&
+				ChoreReader::load(*scheduler._resources, name, chore, error))
 			scheduler._preloadedChore = Common::move(chore);
 		else
 			Common::sprintf_s(message, "%s: %s", error.code.c_str(), error.detail.c_str());
@@ -3329,13 +3370,16 @@ int ScriptScheduler::preLoad(State *state) {
 }
 
 bool ScriptScheduler::readChore(const Common::String &name, ChoreDefinition &chore, Diagnostic &error) {
-	if (!_preloadedChore.bytes.empty() && _preloadedChore.filename.equalsIgnoreCase(name)) {
+	Common::String normalized;
+	if (!normalizeChoreName(name, normalized, error))
+		return false;
+	if (!_preloadedChore.bytes.empty() && _preloadedChore.filename.equalsIgnoreCase(normalized)) {
 		chore = Common::move(_preloadedChore);
 		_preloadedChore = ChoreDefinition();
 		error.clear();
 		return true;
 	}
-	return ChoreReader::load(*_resources, name, chore, error);
+	return ChoreReader::load(*_resources, normalized, chore, error);
 }
 
 int ScriptScheduler::loadResource(State *state) {

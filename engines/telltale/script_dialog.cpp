@@ -547,7 +547,7 @@ bool ScriptScheduler::dialogScript(const Common::String &script, const Common::S
 	return false;
 }
 
-bool ScriptScheduler::attachDialog(DialogPlayback &dialog, AgentObject &child, const AgentObject &parent, Diagnostic &error) {
+bool ScriptScheduler::attachDialog(DialogPlayback &dialog, AgentObject &child, const AgentObject *parent, Diagnostic &error) {
 	SceneInlineTransform transform;
 	const auto &record = _scenes[child.scene].definition.agents[child.agent];
 	int original = -1;
@@ -555,11 +555,30 @@ bool ScriptScheduler::attachDialog(DialogPlayback &dialog, AgentObject &child, c
 	    !parentIndex(child.scene, child.agent, transform, original))
 		return false;
 	const DialogPlayback::Attachment saved = { &child, original, child.attachedParent, child.attachedJoint, child.detached };
-	if (!attach(child, parent, false))
+	if (parent ? !attach(child, *parent, false) : !detach(child))
 		return false;
 	child.blockingDialog = dialog.id;
 	dialog.attachments.push_back(saved);
 	return true;
+}
+
+bool ScriptScheduler::stageDialogAttachment(DialogPlayback &dialog, AgentObject &child, const Common::String &parent,
+	                                           bool attachRoot, Diagnostic &error) {
+	if (parent.equalsIgnoreCase("nothing")) {
+		if (!attachRoot)
+			return dialogError(error, dialog.plan.chore, "Joint attachment has no parent for " +
+			                   _scenes[child.scene].definition.agents[child.agent].name);
+		return attachDialog(dialog, child, nullptr, error);
+	}
+
+	uint scene, agent;
+	if (!activeAgent(parent.c_str(), parent.size(), scene, agent))
+		return dialogError(error, dialog.plan.chore, "Unknown dialog attachment parent " + parent + " for " +
+		                   _scenes[child.scene].definition.agents[child.agent].name);
+	if (scene != child.scene)
+		return dialogError(error, dialog.plan.chore, "Dialog attachment parent " + parent + " is in another scene for " +
+		                   _scenes[child.scene].definition.agents[child.agent].name);
+	return !attachRoot || attachDialog(dialog, child, agentObject(scene, agent), error);
 }
 
 bool ScriptScheduler::commitDialogActions(const DialogPlayback &dialog, Diagnostic &error) {
@@ -837,12 +856,10 @@ bool ScriptScheduler::updateExchange(DialogPlayback &dialog, uint32 budget, Diag
 			if (parent.empty())
 				continue;
 			auto &child = *binding.object;
-			uint scene, agent;
 			// Joint attachments use the parent's skeleton in WorldMotion.
 			// Root attachments also change simulation coordinates.
-			if (!activeAgent(parent.c_str(), parent.size(), scene, agent) ||
-			    scene != child.scene || (target.joint.empty() && !attachDialog(dialog, child, *agentObject(scene, agent), error)))
-				return dialogError(error, plan.chore, "Invalid dialog attachment on " + target.name);
+			if (!stageDialogAttachment(dialog, child, parent, target.joint.empty(), error))
+				return false;
 		}
 		dialog.playing = true;
 		if (!dialog.cancelled && !dialogScript(plan.beginScript, plan.chore + "/begin", budget, error))

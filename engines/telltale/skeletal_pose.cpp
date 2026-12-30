@@ -422,7 +422,7 @@ bool SkeletalPose::apply(const Common::Array<AnimationPose> &poses, float contri
 
 	for (uint i = 0; i < weights.size(); ++i) {
 		const auto &w = weights[i];
-		if (w.name.empty() || w.name.size() > 255 || !number(w.value, 20))
+		if (w.name.empty() || w.name.size() > 255 || !number(w.value, 100))
 			return fail(error, "Invalid animation group weight");
 		for (uint j = 0; j < i; ++j)
 			if (w.name.equalsIgnoreCase(weights[j].name))
