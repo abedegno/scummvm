@@ -156,6 +156,7 @@ _sdlnet=auto
 _libcurl=auto
 _enet=yes
 _tremor=auto
+_speex=auto
 _flac=auto
 _mad=auto
 _opl2lpt=no
@@ -333,6 +334,7 @@ add_feature 16bit "16bit color" "_16bit"
 add_feature 3d "3D rendering" "_3d"
 add_feature cloud "cloud" "_cloud"
 add_feature faad "libfaad" "_faad"
+add_feature speex "Speex" "_speex"
 add_feature flac "FLAC" "_flac"
 add_feature fribidi "FriBidi" "_fribidi"
 add_feature freetype2 "FreeType2" "_freetype2"
@@ -1136,6 +1138,8 @@ Optional Libraries:
   --with-fribidi-prefix=DIR prefix where libfribidi is installed
   --disable-fribidi         disable libfribidi support [autodetect]
 
+  --with-speex-prefix=DIR  prefix where libspeex is installed (optional)
+  --disable-speex          disable Speex voice decoding [autodetect]
   --with-flac-prefix=DIR   prefix where libFLAC is installed (optional)
   --disable-flac           disable FLAC support [autodetect]
 
@@ -1293,6 +1297,7 @@ AR="$SAVED_AR" AS="$SAVED_AS" ASFLAGS="$SAVED_ASFLAGS" CPPFLAGS="$SAVED_CPPFLAGS
 EOF
 
 JPEG_LIBS=-ljpeg
+SPEEX_LIBS=-lspeex
 FLAC_LIBS=-lFLAC
 THEORADEC_LIBS=-ltheoradec
 
@@ -1345,6 +1350,8 @@ for ac_option in $@; do
 	--disable-retrowave)          _retrowave=no          ;;
 	--enable-nfm)                 _nfm=yes               ;;
 	--disable-nfm)                _nfm=no                ;;
+	--enable-speex)               _speex=yes             ;;
+	--disable-speex)              _speex=no              ;;
 	--enable-flac)                _flac=yes              ;;
 	--disable-flac)               _flac=no               ;;
 	--enable-mad)                 _mad=yes               ;;
@@ -1542,6 +1549,11 @@ for ac_option in $@; do
 		arg=`echo $ac_option | cut -d '=' -f 2`
 		NFM_CFLAGS="-I$arg/include/nfm"
 		NFM_LIBS="-L$arg/lib"
+		;;
+	--with-speex-prefix=*)
+		arg=`echo $ac_option | cut -d '=' -f 2`
+		SPEEX_CFLAGS="-I$arg/include"
+		SPEEX_LIBS="-L$arg/lib -lspeex"
 		;;
 	--with-flac-prefix=*)
 		arg=`echo $ac_option | cut -d '=' -f 2`
@@ -5722,6 +5734,32 @@ if test "$_nfm" = yes; then
 fi
 define_in_config_if_yes "$_nfm" 'USE_NFM'
 echo "$_nfm"
+
+#
+# Check for Speex speech decoding in the Telltale engine
+#
+if test "$_engine_telltale_build" = no && test "$_speex" = auto ; then
+	_speex=no
+fi
+echocheck "Speex"
+if test "$_speex" = auto ; then
+	_speex=no
+	cat > $TMPC << EOF
+#include <speex/speex.h>
+int main(void) {
+	void *decoder = speex_decoder_init(speex_lib_get_mode(SPEEX_MODEID_UWB));
+	speex_decoder_destroy(decoder);
+	return 0;
+}
+EOF
+	cc_check $SPEEX_CFLAGS $SPEEX_LIBS && _speex=yes
+fi
+if test "$_speex" = yes ; then
+	append_var LIBS "$SPEEX_LIBS"
+	append_var INCLUDES "$SPEEX_CFLAGS"
+fi
+define_in_config_if_yes "$_speex" 'USE_SPEEX'
+echo "$_speex"
 
 #
 # Check for FLAC

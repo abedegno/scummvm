@@ -1,0 +1,207 @@
+/* ScummVM - Graphic Adventure Engine
+ *
+ * ScummVM is the legal property of its developers, whose names
+ * are too numerous to list here. Please refer to the COPYRIGHT
+ * file distributed with this source distribution.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ */
+
+
+#include "telltale/script_scheduler.h"
+#include "telltale/lua50/lauxlib.h"
+
+namespace Telltale {
+
+using namespace Lua50;
+
+namespace {
+
+bool finiteNumber(lua_State *state, int slot, float &value) {
+	if (lua_type(state, slot) != LUA_TNUMBER)
+		return false;
+	value = lua_tonumber(state, slot);
+	uint32 bits;
+	memcpy(&bits, &value, sizeof(bits));
+	return (bits & 0x7f800000) != 0x7f800000;
+}
+
+} // End of anonymous namespace
+
+IdleClock ScriptScheduler::idleClock(uint scene, uint agent, uint64 key) const {
+	const auto *object = existingAgent(scene, agent);
+	if (!object)
+		return IdleClock();
+	return key == CinematicChannel::kIdleFace ? object->faceIdleClock : object->idleClock;
+}
+
+void ScriptScheduler::motions(uint scene, Common::Array<Motion> &out) const {
+	out.clear();
+	auto add = [&](const Timeline &timeline, float time, int priority, float contribution) {
+		for (const auto &bind : timeline.bindings) {
+			if (bind.object->scene != scene)
+				continue;
+			out.emplace_back();
+			auto &motion = out.back();
+			motion.agent = bind.object->agent;
+			motion.target = bind.target;
+			motion.timeline = &timeline.clip;
+			motion.priority = priority;
+			motion.time = time;
+			motion.contribution = contribution;
+		}
+	};
+	// Above an actor's base idle and below expressions and explicit chores.
+	for (const auto &object : _agentObjects) {
+		if (object.scene != scene || !object.cycle || object.walk.weight() <= 0)
+			continue;
+		const auto &cycle = *object.cycle;
+		out.emplace_back();
+		auto &motion = out.back();
+		motion.agent = object.agent;
+		motion.time = object.walk.phase() * cycle.duration;
+		motion.contribution = object.walk.weight();
+		motion.priority = -750000;
+		if (!cycle.chore.targets().empty()) {
+			motion.timeline = &cycle.chore;
+		} else {
+			motion.animation = &cycle.animation;
+			motion.bytes = &cycle.bytes;
+		}
+	}
+	for (const auto &dialog : _dialogs)
+		if (dialog.started && !dialog.cancelled)
+			add(dialog.timeline, dialog.elapsed, 0, 1);
+	for (const auto &controller : _controllers) {
+		if (controller.stopped || controller.time >= controller.length || controller.contribution <= 0)
+			continue;
+		if (!controller.timeline.bindings.empty()) {
+			add(controller.timeline, controller.time, controller.priority, controller.contribution);
+		} else if (controller.targetScene == scene && !controller.animationName.empty()) {
+			out.emplace_back();
+			auto &motion = out.back();
+			motion.agent = controller.targetAgent;
+			motion.priority = controller.priority;
+			motion.time = controller.time;
+			motion.contribution = controller.contribution;
+			motion.animation = &controller.animation;
+			motion.bytes = &controller.animationData;
+		}
+	}
+}
+
+int ScriptScheduler::playAnimation(State *state) {
+	auto &scheduler = owner(state);
+	float priority;
+	if (lua_gettop(state) != 3 || lua_type(state, 2) != LUA_TSTRING || !lua_strlen(state, 2) ||
+			lua_strlen(state, 2) > 255 || !finiteNumber(state, 3, priority) ||
+			priority < 0 || priority > 100000 || priority != (uint)priority)
+		return luaL_error(state, "PlayAnimation expects an agent, animation filename and priority");
+	auto *object = scheduler.argumentAgent(state);
+	if (!object || !scheduler._resources || scheduler._controllers.size() >= kMaxControllers)
+		return luaL_error(state, "Invalid animation target or controller limit reached");
+
+	// Load and index the whole clip before exposing the controller to the guest.
+	lua_pushcfunction(state, pushControllerTable);
+	char message[256] = {};
+	ControllerObject *controller = nullptr;
+	{
+		const Common::String name(lua_tostring(state, 2), lua_strlen(state, 2));
+		Diagnostic error;
+		Common::String archive;
+		ByteBuffer bytes;
+		AnimationClip clip;
+		if (!Internal::isAsciiResourceName(name) || !name.hasSuffixIgnoreCase(".anm")) {
+			Common::strlcpy(message, "Invalid animation filename", sizeof(message));
+		} else if (!scheduler._resources->read(Common::Path(name), bytes, archive, error, 1024 * 1024) ||
+				!clip.parse(bytes, name, error)) {
+			Common::sprintf_s(message, "%s: %s", name.c_str(), error.detail.c_str());
+		} else if (bytes.size() > scheduler._controllerByteLimit ||
+				scheduler._controllerRetainedBytes > scheduler._controllerByteLimit - bytes.size()) {
+			Common::strlcpy(message, "Animation controller byte limit reached", sizeof(message));
+		} else {
+			scheduler._controllers.emplace_back();
+			controller = &scheduler._controllers.back();
+			controller->animationName = name;
+			controller->animationData = Common::move(bytes);
+			controller->animation = Common::move(clip);
+			controller->length = controller->animation.duration();
+			controller->targetScene = object->scene;
+			controller->targetAgent = object->agent;
+			controller->priority = (uint)priority;
+		}
+	}
+	if (!controller)
+		return luaL_error(state, "PlayAnimation: %s", message);
+	lua_pushlightuserdata(state, controller);
+	if (lua_pcall(state, 1, 1, 0)) {
+		scheduler._controllers.pop_back();
+		return lua_error(state);
+	}
+	controller->handle = lua_topointer(state, -1);
+	scheduler._controllerRetainedBytes += controller->animationData.size();
+	return 1;
+}
+
+int ScriptScheduler::controllerGetTime(State *state) {
+	if (auto *track = lua_gettop(state) == 1 ? owner(state).soundController(state) : nullptr) {
+		lua_pushnumber(state, track->position);
+		return 1;
+	}
+	auto *controller = lua_gettop(state) == 1 ? owner(state).rootedController(state) : nullptr;
+	if (!controller)
+		return luaL_error(state, "ControllerGetTime expects an active controller");
+	lua_pushnumber(state, controller->time);
+	return 1;
+}
+
+int ScriptScheduler::controllerGetContribution(State *state) {
+	if (auto *track = lua_gettop(state) == 1 ? owner(state).soundController(state) : nullptr) {
+		lua_pushnumber(state, track->volume);
+		return 1;
+	}
+	auto *controller = lua_gettop(state) == 1 ? owner(state).rootedController(state) : nullptr;
+	if (!controller)
+		return luaL_error(state, "ControllerGetContribution expects an active controller");
+	lua_pushnumber(state, controller->contribution);
+	return 1;
+}
+
+int ScriptScheduler::controllerFadeTo(State *state) {
+	auto &scheduler = owner(state);
+	float duration, to;
+	const int count = lua_gettop(state);
+	if ((count != 3 && (count != 4 || lua_type(state, 4) != LUA_TBOOLEAN)) ||
+			!finiteNumber(state, 2, duration) || !finiteNumber(state, 3, to) ||
+			duration < 0 || duration > 3600 || to < 0 || to > 1)
+		return luaL_error(state, "ControllerFadeTo expects controller, duration and contribution");
+	if (auto *track = scheduler.soundController(state)) {
+		const bool pause = count == 4 && lua_toboolean(state, 4);
+		track->fade(duration, to, pause ? SoundPlayback::kPause : SoundPlayback::kContinue);
+		return 0;
+	}
+	auto *controller = count == 3 ? scheduler.rootedController(state) : nullptr;
+	if (!controller)
+		return luaL_error(state, "Expected an active animation controller");
+	controller->fadeFrom = controller->contribution;
+	controller->fadeStart = scheduler._time;
+	controller->fadeDuration = duration;
+	controller->fadeTo = to;
+	if (duration == 0)
+		controller->contribution = to;
+	return 0;
+}
+
+} // End of namespace Telltale
