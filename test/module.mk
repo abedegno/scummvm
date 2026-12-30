@@ -53,6 +53,62 @@ endif
 	TEST_LIBS += engines/ultima/libultima.a
 endif
 
+ifeq ($(ENABLE_TELLTALE), STATIC_PLUGIN)
+	TESTS += $(srcdir)/test/engines/telltale/blowfish.h
+	TESTS += $(srcdir)/test/engines/telltale/ttarch.h
+	TESTS += $(srcdir)/test/engines/telltale/resources.h
+	TESTS += $(srcdir)/test/engines/telltale/replay.h
+	TESTS += $(srcdir)/test/engines/telltale/opening_run.h
+	TESTS += $(srcdir)/test/engines/telltale/scenes.h
+	TESTS += $(srcdir)/test/engines/telltale/skeleton.h
+	TESTS += $(srcdir)/test/engines/telltale/scene_inline.h
+	TESTS += $(srcdir)/test/engines/telltale/chores.h
+	TESTS += $(srcdir)/test/engines/telltale/idle_clock.h
+	TESTS += $(srcdir)/test/engines/telltale/menu_idle.h
+	TESTS += $(srcdir)/test/engines/telltale/menu_timeline.h
+	TESTS += $(srcdir)/test/engines/telltale/menu_view.h
+	TESTS += $(srcdir)/test/engines/telltale/ui_mesh.h
+	TESTS += $(srcdir)/test/engines/telltale/ui_raster.h
+	TESTS += $(srcdir)/test/engines/telltale/input_map.h
+	TESTS += $(srcdir)/test/engines/telltale/sound.h
+	TESTS += $(srcdir)/test/engines/telltale/fonts.h
+	TESTS += $(srcdir)/test/engines/telltale/legal_fade.h
+	TESTS += $(srcdir)/test/engines/telltale/ui_text.h
+	TESTS += $(srcdir)/test/engines/telltale/animation.h
+	TESTS += $(srcdir)/test/engines/telltale/dialog_graph.h
+	TESTS += $(srcdir)/test/engines/telltale/cinematic.h
+	TESTS += $(srcdir)/test/engines/telltale/walk_boxes.h
+	TESTS += $(srcdir)/test/engines/telltale/walk_cycle.h
+	TESTS += $(srcdir)/test/engines/telltale/world_raster.h
+	TESTS += $(srcdir)/test/engines/telltale/cinematic_sound.h
+	TESTS += $(srcdir)/test/engines/telltale/inventory_view.h
+	TESTS += $(srcdir)/test/engines/telltale/skeletal_pose.h
+	TESTS += $(srcdir)/test/engines/telltale/hud_view.h
+	TESTS += $(srcdir)/test/engines/telltale/world_motion.h
+	TESTS += $(srcdir)/test/engines/telltale/world_light.h
+	TESTS += $(srcdir)/test/engines/telltale/lip_sync.h
+	TESTS += $(srcdir)/test/engines/telltale/observation.h
+	TESTS += $(srcdir)/test/engines/telltale/world_texture.h
+	TESTS += $(srcdir)/test/engines/telltale/acting_style.h
+	TESTS += $(srcdir)/test/engines/telltale/world_shadow.h
+	TESTS += $(srcdir)/test/engines/telltale/world_glow.h
+	TESTS += $(srcdir)/test/engines/telltale/world_mesh.h
+	TESTS += $(srcdir)/test/engines/telltale/vector_track.h
+	TESTS += $(srcdir)/test/engines/telltale/textures.h
+	TESTS += $(srcdir)/test/engines/telltale/texture_decode.h
+	TESTS += $(srcdir)/test/engines/telltale/property_sets.h
+	TESTS += $(srcdir)/test/engines/telltale/script_audit.h
+	TESTS += $(srcdir)/test/engines/telltale/script_scheduler.h
+	TESTS += $(srcdir)/test/engines/telltale/script_vm.h
+	TESTS += $(srcdir)/test/engines/telltale/lua_chunk.h
+	TESTS += $(srcdir)/test/engines/telltale/foundation.h
+	TEST_LIBS += test/engines/telltale/script_vm_fixture.o engines/telltale/libtelltale.a
+-include $(wildcard test/engines/telltale/$(DEPDIR)/script_vm_fixture.d)
+ifneq ($(strip $(POSIX)$(WIN32)),)
+	TESTS += $(srcdir)/test/engines/telltale/admission.h
+endif
+endif
+
 ifeq ($(ENABLE_TWINE), STATIC_PLUGIN)
 	TESTS += $(srcdir)/test/engines/twine/*.h
 	TEST_LIBS += engines/twine/libtwine.a
@@ -94,7 +150,7 @@ test/runner.cpp: $(TESTS) $(srcdir)/test/module.mk
 
 clean: clean-test
 clean-test:
-	-$(RM) test/runner.cpp test/runner test/engine-data/encoding.dat test/system/null_osystem.o
+	-$(RM) test/runner.cpp test/runner test/engine-data/encoding.dat test/system/null_osystem.o test/engines/telltale/script_vm_fixture.o
 	-rmdir test/engine-data
 
 test/engine-data/encoding.dat: $(srcdir)/dists/engine-data/encoding.dat
