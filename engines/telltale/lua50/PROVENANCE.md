@@ -1,0 +1,53 @@
+# Lua 5.0.3 source provenance
+
+The source archive is [lua-5.0.3.tar.gz](https://www.lua.org/ftp/lua-5.0.3.tar.gz), SHA-256 `1193a61b0e08acaa6eee0eecf29709179ee49c71baebc59b682a25c3b5a45671`. The upstream MIT license is in COPYRIGHT.
+
+Each imported implementation retains its source revision comment, uses a .cpp extension, includes ScummVM's forbidden-symbol checks and compiles in Telltale::Lua50. Private declaration headers have prefixed guards and place declarations in the same namespace. Lua's internal macros remain translation-unit local through private includes. Trailing whitespace and blank lines at the end of files have been removed. The ScriptVM header exposes only an opaque forward declaration. Do not include both Lua implementation headers in the same translation unit.
+
+| Local file | Archive member under lua-5.0.3/ | Original file SHA-256 | Additional changes |
+| --- | --- | --- | --- |
+| `COPYRIGHT` | `COPYRIGHT` | `8bdacc41dde0b5d46c6e24f51b4a4f842faf346618409a31a7c2daea8e3696ab` | Unmodified MIT notice. |
+| `lapi.cpp` | `src/lapi.c` | `8b17162a55ba3b1c55da6ac400d0c1a19acab58683f41bd94862809a4f2a9319` | Omit native chunk dumping; give the upstream identity string explicit external C++ linkage. |
+| `lapi.h` | `src/lapi.h` | `022ef9d91edcc934a805f9119f5f8f83b1191aff4794429d630e24f9cfd79f7e` | Common port changes only. |
+| `lauxlib.cpp` | `src/lib/lauxlib.c` | `1681bd85811bae3d59abcad46ea4c88165ddee8a4677a7091c705a1948d6adc2` | Omit host file readers, stderr alerts and compatibility do-file helpers. Validate numeric range before int conversion. Check numeric table length fields before conversion. |
+| `lauxlib.h` | `include/lauxlib.h` | `4672f47c2cccdceb3d1e101aae3de74d72c07201e7e04d12970f7d447193ba2d` | Remove excluded file/compatibility declarations. Route signed int conversions through checked helper. |
+| `lbaselib.cpp` | `src/lib/lbaselib.c` | `e468ffd16aefe4ada895cf79a0d824532163cfd3928e0e382a6308bd4ac01ab2` | Remove stdout, file loading, source loading, require and newproxy. Keep coroutine operations. Use Common ASCII classification, bounded formatting, fixed 32-bit nondecimal conversion. Validate the destination, protect its stack reservation and account for parent native call depth across resumes. |
+| `lcode.cpp` | `src/lcode.c` | `5ece41ba7e28f63b1f1f203dd29fafc6d040b6e567b7b7545418b7ccace95d0b` | Common port changes only. |
+| `lcode.h` | `src/lcode.h` | `85b019418a56976f862f8831c595a3a963255d33384c1bc42c8b45532ef825e1` | Common port changes only. |
+| `ldebug.cpp` | `src/ldebug.c` | `266dc0502e9f5186d2a539fde6eb71de8c9a58a547affec1fb38c723c9204b50` | Use renamed source line lookup macro. |
+| `ldebug.h` | `src/ldebug.h` | `055ddbe445795abfc3e6b0468898286dc4d4d92bb2132a9edee0fcd9a0cd08f0` | Rename getline macro to avoid POSIX collision. |
+| `ldo.cpp` | `src/ldo.c` | `92c23fd1a0bc54d1e67ec5a552535b9ec355b07c8ba8439b40a30e3b03222348` | Reject native binary parser input. Permit setjmp/longjmp solely here. Abort is an internal missing-recovery-frame invariant, unreachable through protected guest APIs. Protect invalid resume diagnostics and destination stack reservations. Bound active resumes and combined native call depth. Move live stack references before freeing old storage and save call-frame indices before realloc. Reserve fixed-result space before copying or padding iterator results and rebase pointers after growth. Clear the prior diagnostic instruction on resume. |
+| `ldo.h` | `src/ldo.h` | `dff584cc1f616b01fd88d2777738c34c783cd1ab3c52e4640bee5acbb258ff0f` | Declare the destination validation and protected reservation helpers. |
+| `lfunc.cpp` | `src/lfunc.c` | `c769f34b7d00ca913bf4ce8bdc0151fab2a4a782e1f95ebacf86366680e7b290` |  Initialize the guest prototype index to unknown. Initialize the loader resource identity on new prototypes. |
+| `lfunc.h` | `src/lfunc.h` | `3c9c35adebb182df2348e4432dbada4a692d96562e9edb874385cc991620eb98` | Common port changes only. |
+| `lgc.cpp` | `src/lgc.c` | `591667a5e49679244bb4c89026bab2288b0a085b87451b5e19d2c17ac6c2f1af` | Mark loader resource names held by live prototypes, threads, and diagnostic records. |
+| `lgc.h` | `src/lgc.h` | `24213de32927e051a465a5acf8f037262c47ed070941ef8a574fd287a81aeaa4` | Common port changes only. |
+| `llex.cpp` | `src/llex.c` | `b6785775f08edb423082fcb9b38c7c614813ae65e803c0473934e701ca2cca08` | Use Common ASCII character classes for source tokenization. |
+| `llex.h` | `src/llex.h` | `515ece5bd96049bbcbb118f83c3f0fba4ae5e2661534288f44ac804b34064959` | Common port changes only. |
+| `llimits.h` | `src/llimits.h` | `a25ea23ab714e828e9e81ae95f2f070a4415dcaedb028509fb775864d130b6a4` | Use size_t memory accounting, uintptr_t pointer hash conversion and uint32_t instructions. |
+| `lmathlib.cpp` | `src/lib/lmathlib.c` | `5bf1c5f77a3afcc1e02b510e999c5e3cfa0f15c21279834b96dfde2daa4a803c` | Omit process-global random and randomseed. |
+| `lmem.cpp` | `src/lmem.c` | `717b04278a0992a20b0761eacbc3ff97d097009446b613a3b6ee69833d219edc` | Enforce 64 MiB per-state limit on total allocated bytes, check grow arithmetic, tolerate allocator failure on shrink. Provide a nonthrowing allocation for value-stack replacement and optional shrinking. |
+| `lmem.h` | `src/lmem.h` | `d2e239846a3da230520b0569050b25b2e6bae7b940667490f52688e4e509502a` | Check array multiplication before allocation and resize. Declare the nonthrowing allocation operation. |
+| `lobject.cpp` | `src/lobject.c` | `7b5896198fa1035795b6ac8bb1162c0c91839c3cddced1e59690a65ba346f2bf` | Parse directly with strtof, use Common ASCII whitespace and bounded chunk-name construction. |
+| `lobject.h` | `src/lobject.h` | `0d33fff0363ff400e43e42c458dc94a0c29150435789cc29a089b16ab1889cd5` |  Record a diagnostic guest prototype index. Store a host-supplied resource name independently of guest debug metadata. |
+| `lopcodes.cpp` | `src/lopcodes.c` | `d455dc57a6c09fc9e8779eea4d88349f5bf9bbfcfa9294651675b597d87d9cec` | Common port changes only. |
+| `lopcodes.h` | `src/lopcodes.h` | `1278c29df86002fd030b26a297d97bd1181ef7450d641472aa5c2f2a7085492b` | Common port changes only. |
+| `lparser.cpp` | `src/lparser.c` | `786a5fe6d6d139400e71819c01d4d06af0029656924f7f8ba3da0e5dba73f299` | Common port changes only. |
+| `lparser.h` | `src/lparser.h` | `599db5c0d5f9aad702b445a7a7486d85898a51a629eb0a8e945ac94369014d64` | Common port changes only. |
+| `lstate.cpp` | `src/lstate.c` | `2fdd1c08c6e61c5a1246e95f5da066a18ed7d9a42cd50e38159601889079d80a` | Initialize shared per-state instruction budget and exhaustion fields. Initialize shared resume counts and the allocation ceiling. Initialize the host cancellation poll. Initialize diagnostic locations before allocation can trigger recovery. Leave the default metatable tagged nil until its allocation completes. |
+| `lstate.h` | `src/lstate.h` | `de692e979800d8ab69db58502a4e82904cf4b74a897cc230c67ac97f9870581a` | Store per-interpreter instruction budget, sticky exhaustion flag and first exhausted PC. Store shared resume and native depth plus the per-state allocation ceiling. Store the host cancellation poll. Record the guest prototype index at the first exhausted instruction. Store host interruption and per-thread instruction locations. Check for an empty upvalue list before accessing the union member. |
+| `lstring.cpp` | `src/lstring.c` | `898d5fb8b69d752622cdeec80dd138d14972c8e3d74770b16830d7559d948b63` | Check string/userdata header addition for size overflow. |
+| `lstring.h` | `src/lstring.h` | `67016cc24bdba333501fde9fbcbbef86be67f3dbe4c16db7ba71114e0342af62` | Common port changes only. |
+| `lstrlib.cpp` | `src/lib/lstrlib.c` | `1855164421ba54b67a8e174becaffc1b12c384ed3bc3a2286c7a3cbea72c0be2` | Omit native bytecode dump. Use bounded formatting, checked guest integer indices, Common ASCII classes and a 200-frame pattern recursion ceiling. |
+| `ltable.cpp` | `src/ltable.c` | `57f2bdbafa9ddd7beb50acbd54a641ec6e6d2482ae7e8a823e37bc63a216f397` | Check numeric range before indexing, make intentional mutable-slot cast explicit. Initialize the first table as its own metatable. |
+| `ltable.h` | `src/ltable.h` | `0e394cd78416e66ef81142ca35c4692b9e27d0981a23d1a868c275dc6488a6ea` | Common port changes only. |
+| `ltablib.cpp` | `src/lib/ltablib.c` | `7be29309830f3e7f32e1256f602b16f82ac28bc7699f32f9c3979edc97f7df55` | Reject nonpositive explicit insert/remove positions before shifting, and guard insert length arithmetic. |
+| `ltm.cpp` | `src/ltm.c` | `4ed026b9e4fc7a63b4083799109cac37f37988c9b3f132493ca859cf7f48c936` | Common port changes only. |
+| `ltm.h` | `src/ltm.h` | `e12d77a160d6eed93a3553a5d32d6d89645af900fe109d04684839937d5241cd` | Common port changes only. |
+| `lua.h` | `include/lua.h` | `a7401e2c7c5af12c39560d0c5dded2d391d5191b8c5b502652c69dc5250a1a56` | Remove user build override and native dumper declaration. Require 32-bit binary32 Lua numbers. |
+| `lualib.h` | `include/lualib.h` | `57af080cee8b927a22b7af456b3f1dbeec7251f08fdee3bfe0e47b15fb527a55` | Declare only the registered libraries. |
+| `lundump.h` | `src/lundump.h` | `06393be3c34eb0cd152b2052c0aad87a19831957605acb4f0a0793990f85d664` | Retain only the native chunk signature to reject binary source input. |
+| `lvm.cpp` | `src/lvm.c` | `28887f2e50b33d75e1d083d59767e5906798dd21468ff93e3f6ba38c6e847951` | Add shared instruction-count hook, bound number formatting, rename source line lookup. Poll for persistent host cancellation from the instruction-count hook. Record the guest prototype index at the first exhausted instruction. Capture the first cancellation sampled at an instruction and its loader resource. |
+| `lvm.h` | `src/lvm.h` | `0bcf16de9ab19d2022fd37cf3937e106b50b24a3d34ee445b0053dbbbf511d08` | Common port changes only. |
+| `lzio.cpp` | `src/lzio.c` | `8039cc5f0ed41c5e60c3c71fab74be59ebcec2936a1a5fb27077fc364afeb3d5` | Common port changes only. |
+| `lzio.h` | `src/lzio.h` | `b1580831144e902407fe088560a1766263d298b1438e0df2dee084ee40b48b53` | Common port changes only. |
