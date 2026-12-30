@@ -231,6 +231,10 @@ Common::SeekableWriteStream *WindowsFilesystemNode::createWriteStream(bool atomi
 			StdioStream::WriteMode_WriteAtomic : StdioStream::WriteMode_Write);
 }
 
+Common::SeekableWriteStream *WindowsFilesystemNode::createExclusiveWriteStream() {
+	return StdioStream::makeFromPath(getPath(), StdioStream::WriteMode_WriteExclusive);
+}
+
 bool WindowsFilesystemNode::createDirectory() {
 	if (CreateDirectory(charToTchar(_path.c_str()), nullptr) != 0)
 		setFlags();

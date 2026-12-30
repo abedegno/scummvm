@@ -33,6 +33,7 @@ public:
 		WriteMode_Read = 0,
 		WriteMode_Write = 1,
 		WriteMode_WriteAtomic = 2,
+		WriteMode_WriteExclusive = 3,
 	};
 
 protected:

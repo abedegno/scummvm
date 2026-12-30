@@ -206,6 +206,9 @@ public:
 	 */
 	virtual Common::SeekableWriteStream *createWriteStream(bool atomic) = 0;
 
+	/** See Common::FSNode::createExclusiveWriteStream(). */
+	virtual Common::SeekableWriteStream *createExclusiveWriteStream() { return nullptr; }
+
 	/**
 	* Creates a directory referred by this node.
 	*

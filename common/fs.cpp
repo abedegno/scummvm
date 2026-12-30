@@ -275,6 +275,10 @@ SeekableWriteStream *FSNode::createWriteStream(bool atomic) const {
 	return _realNode->createWriteStream(atomic);
 }
 
+SeekableWriteStream *FSNode::createExclusiveWriteStream() const {
+	return _realNode ? _realNode->createExclusiveWriteStream() : nullptr;
+}
+
 bool FSNode::createDirectory() const {
 	if (_realNode == nullptr)
 		return false;

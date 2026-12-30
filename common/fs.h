@@ -286,6 +286,13 @@ public:
 	SeekableWriteStream *createWriteStream(bool atomic = true) const;
 
 	/**
+	 * Create a new file without replacing an existing path or using a
+	 * staging file. The file is visible while it is written. Returns
+	 * nullptr on collision, failure or unsupported backends.
+	 */
+	SeekableWriteStream *createExclusiveWriteStream() const;
+
+	/**
 	 * Create a directory referred by this node. This assumes that this
 	 * node refers to a non-existing directory. If this is not the case,
 	 * false is returned.

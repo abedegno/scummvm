@@ -79,6 +79,7 @@ public:
 
 	Common::SeekableReadStream *createReadStream() override;
 	Common::SeekableWriteStream *createWriteStream(bool atomic) override;
+	Common::SeekableWriteStream *createExclusiveWriteStream() override;
 	bool createDirectory() override;
 
 private:

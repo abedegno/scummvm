@@ -29,6 +29,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "backends/platform/sdl/win32/win32_wrapper.h"
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#elif defined(POSIX)
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 // Include this after windows.h so we don't get a warning for redefining ARRAYSIZE
@@ -173,8 +179,42 @@ bool StdioStream::flush() {
 	return fflush((FILE *)_handle) == 0;
 }
 
+static FILE *openExclusive(const Common::String &path) {
+#if defined(WIN32)
+	const int flags = _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY;
+#if defined(UNICODE)
+	wchar_t *widePath = Win32::stringToTchar(path);
+	int fd = _wopen(widePath, flags, _S_IREAD | _S_IWRITE);
+	free(widePath);
+#else
+	int fd = _open(path.c_str(), flags, _S_IREAD | _S_IWRITE);
+#endif
+	if (fd == -1)
+		return nullptr;
+	FILE *file = _fdopen(fd, "wb");
+	if (!file)
+		_close(fd);
+	return file;
+#elif defined(POSIX)
+	int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd == -1)
+		return nullptr;
+	FILE *file = fdopen(fd, "wb");
+	if (!file)
+		close(fd);
+	return file;
+#else
+	return nullptr;
+#endif
+}
+
 StdioStream *StdioStream::makeFromPathHelper(const Common::String &path, WriteMode writeMode,
 		StdioStream *(*factory)(void *handle)) {
+	if (writeMode == WriteMode_WriteExclusive) {
+		FILE *file = openExclusive(path);
+		return file ? factory(file) : nullptr;
+	}
+
 	Common::String tmpPath(path);
 
 	// If no atmoic support is compiled in, WriteMode_WriteAtomic must behave like WriteMode_Write

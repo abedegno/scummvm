@@ -295,6 +295,10 @@ Common::SeekableWriteStream *POSIXFilesystemNode::createWriteStream(bool atomic)
 			StdioStream::WriteMode_WriteAtomic : StdioStream::WriteMode_Write);
 }
 
+Common::SeekableWriteStream *POSIXFilesystemNode::createExclusiveWriteStream() {
+	return PosixIoStream::makeFromPath(getPath(), StdioStream::WriteMode_WriteExclusive);
+}
+
 bool POSIXFilesystemNode::createDirectory() {
 	if (mkdir(_path.c_str(), 0755) == 0)
 		setFlags();
