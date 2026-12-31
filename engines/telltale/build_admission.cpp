@@ -116,8 +116,24 @@ bool Internal::admitBuild(const Common::FSNode &root, const ADGameFileDescriptio
 	return checkLooseOverrides(rootChildren, "", error) && checkLooseOverrides(packChildren, packPrefix, error);
 }
 
+const ADGameDescription *findGameDescription(const Common::String &gameId) {
+	for (const ADGameDescription *entry = kGameDescriptions; entry->gameId; ++entry)
+		if (gameId.equalsIgnoreCase(entry->gameId))
+			return entry;
+	return nullptr;
+}
+
+bool admitBuild(const Common::FSNode &root, const ADGameDescription &description, Diagnostic &error) {
+	const ADGameDescription *registered = findGameDescription(description.gameId);
+	if (!registered)
+		return reject(error, "unknown_game", description.gameId, "Unsupported Telltale episode");
+	return Internal::admitBuild(root, registered->filesDescriptions, error);
+}
+
 bool admitBuild(const Common::FSNode &root, Diagnostic &error) {
-	return Internal::admitBuild(root, kGameDescriptions[0].filesDescriptions, error);
+	const ADGameDescription *chapter1 = findGameDescription("tomi101");
+	return chapter1 ? admitBuild(root, *chapter1, error) :
+	       reject(error, "unknown_game", "tomi101", "Chapter 1 descriptor is unavailable");
 }
 
 } // End of namespace Telltale

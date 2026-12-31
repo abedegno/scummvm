@@ -27,7 +27,8 @@
 #include "common/memstream.h"
 #include "common/system.h"
 
-#include "telltale/detection_tables.h"
+#include "engines/advancedDetector.h"
+#include "telltale/build_admission.h"
 #include "telltale/foundation.h"
 #include "telltale/lua_chunk.h"
 #include "telltale/resources.h"
@@ -175,7 +176,25 @@ bool inspectArchives(ResourceStore &store, Common::JSONObject &archives, Common:
 	return true;
 }
 
-Common::Error audit(ResourceStore &store, const Common::FSNode *root, const Common::Path &reportPath) {
+void appendArchiveCheck(Common::JSONArray &checks, const Common::String &name, const Diagnostic &error) {
+	Common::JSONObject entry;
+	const bool failed = !error.code.empty();
+	entry["name"] = new Common::JSONValue(name);
+	entry["status"] = new Common::JSONValue(failed ? "Failed" : "Complete");
+	if (!failed) {
+		entry["error"] = new Common::JSONValue();
+	} else {
+		Common::JSONObject detail;
+		detail["code"] = new Common::JSONValue(error.code);
+		detail["resource"] = new Common::JSONValue(error.resource);
+		detail["detail"] = new Common::JSONValue(error.detail);
+		entry["error"] = new Common::JSONValue(detail);
+	}
+	checks.push_back(new Common::JSONValue(entry));
+}
+
+Common::Error audit(ResourceStore &store, const Common::FSNode *root, const Common::Path &reportPath,
+		const ADGameDescription *description = nullptr) {
 	const uint32 start = g_system->getMillis();
 	Common::ScopedPtr<Common::SeekableWriteStream> output;
 	if (!reportPath.empty())
@@ -188,21 +207,18 @@ Common::Error audit(ResourceStore &store, const Common::FSNode *root, const Comm
 	AuditPoll poll{root != nullptr};
 	Diagnostic error;
 	Common::JSONObject sources, runtime, archives, scripts;
+	Common::JSONArray archiveChecks;
+	Common::Array<Diagnostic> archiveReadChecks;
 	Common::JSONValue *boot = nullptr;
 	bool expected = false;
-	if (root && !store.open(*root, ReadLimits(), error, AuditPoll::stop, &poll)) {
+	const char *gameId = description ? description->gameId : "tomi101";
+	const ADGameDescription *selected = root && gameId ? findGameDescription(gameId) : nullptr;
+	if (root && !selected) {
+		fail(error, "unknown_game", gameId ? gameId : "", "Unsupported Telltale episode");
+		boot = diagnostic("Failed", error);
+	} else if (root && !store.openForGame(*root, *selected, ReadLimits(), error, AuditPoll::stop, &poll, &archiveReadChecks)) {
 		boot = diagnostic(poll.cancelled ? "Cancelled" : "Failed", error);
 	} else {
-		if (root) {
-			// The admission pass verified each size and the first 5,000 bytes.
-			for (const auto *entry = kGameDescriptions[0].filesDescriptions; entry->fileName; ++entry) {
-				Common::JSONObject file;
-				file["size"] = integer(entry->fileSize);
-				file["prefix_md5"] = new Common::JSONValue(entry->md5);
-				sources[entry->fileName] = new Common::JSONValue(file);
-			}
-		}
-
 		ByteBuffer chunk;
 		if (!inspectArchives(store, archives, scripts, chunk, poll, error)) {
 			boot = diagnostic(poll.cancelled ? "Cancelled" : "Failed", error);
@@ -222,6 +238,18 @@ Common::Error audit(ResourceStore &store, const Common::FSNode *root, const Comm
 			vm.reset();
 		}
 	}
+	if (selected && !archiveReadChecks.empty()) {
+		// The build check verifies all file sizes and prefixes before reading any table.
+		uint index = 0;
+		for (const auto *entry = selected->filesDescriptions; entry->fileName; ++entry, ++index) {
+			Common::JSONObject file;
+			file["size"] = integer(entry->fileSize);
+			file["prefix_md5"] = new Common::JSONValue(entry->md5);
+			sources[entry->fileName] = new Common::JSONValue(file);
+			if (index < archiveReadChecks.size())
+				appendArchiveCheck(archiveChecks, Common::lastPathComponent(entry->fileName, '/'), archiveReadChecks[index]);
+		}
+	}
 	store.close();
 
 	runtime["version"] = new Common::JSONValue(ConfMan.get("versioninfo", Common::ConfigManager::kApplicationDomain));
@@ -237,6 +265,7 @@ Common::Error audit(ResourceStore &store, const Common::FSNode *root, const Comm
 	report["source"] = new Common::JSONValue(sources);
 	report["runtime"] = new Common::JSONValue(runtime);
 	report["archives"] = new Common::JSONValue(archives);
+	report["archive_checks"] = new Common::JSONValue(archiveChecks);
 	report["scripts"] = new Common::JSONValue(scripts);
 	report["boot"] = boot;
 	report["elapsed_ms"] = integer(g_system->getMillis() - start);
@@ -257,9 +286,10 @@ Common::Error audit(ResourceStore &store, const Common::FSNode *root, const Comm
 
 } // End of anonymous namespace
 
-Common::Error runFoundation(const Common::FSNode &root, const Common::Path &reportPath) {
+Common::Error runFoundation(const Common::FSNode &root, const Common::Path &reportPath,
+		const ADGameDescription *description) {
 	ResourceStore store;
-	return audit(store, &root, reportPath);
+	return audit(store, &root, reportPath, description);
 }
 
 Common::Error runSchedulerBoot(const Common::FSNode &root, const Common::Path &reportPath, bool system) {

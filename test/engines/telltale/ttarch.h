@@ -73,6 +73,78 @@ public:
 		reject(b);
 		TS_ASSERT_EQUALS(error.code, "unsupported_archive");
 	}
+	void test_unsupported_version() {
+		Buffer b = TelltaleFixtures::fixture();
+		WRITE_LE_UINT32(b.data(), 9);
+		reject(b);
+		TS_ASSERT_EQUALS(error.code, "unsupported_archive");
+	}
+	void test_version8_uncompressed_table_and_payload() {
+		Buffer data = TelltaleFixtures::version8Fixture();
+		Common::ScopedPtr<Telltale::TtarchArchive> archive(TelltaleFixtures::open(data, error));
+		TS_ASSERT(archive.get());
+		if (!archive)
+			return;
+		Common::ScopedPtr<Common::SeekableReadStream> stream(archive->createReadStreamForMember("Alpha"));
+		TS_ASSERT(stream.get());
+		if (!stream)
+			return;
+		char output[3];
+		TS_ASSERT_EQUALS(stream->read(output, sizeof(output)), sizeof(output));
+		TS_ASSERT_SAME_DATA(output, "abc", sizeof(output));
+	}
+	void test_version8_compressed_table_and_block() {
+		Buffer data = TelltaleFixtures::version8CompressedFixture();
+		Common::ScopedPtr<Telltale::TtarchArchive> archive(TelltaleFixtures::open(data, error));
+		TS_ASSERT(archive.get());
+		if (!archive)
+			return;
+		Common::ScopedPtr<Common::SeekableReadStream> stream(archive->createReadStreamForMember("End"));
+		TS_ASSERT(stream.get());
+		if (!stream)
+			return;
+		char output[3];
+		TS_ASSERT_EQUALS(stream->read(output, sizeof(output)), sizeof(output));
+		TS_ASSERT_SAME_DATA(output, "BCD", sizeof(output));
+	}
+	void test_version8_reserved_header_fields_are_strict() {
+		for (uint32 offset : {32u, 36u, 40u, 44u, 45u}) {
+			Buffer data = TelltaleFixtures::version8Fixture();
+			if (offset == 44)
+				data[offset] = 1;
+			else if (offset == 45)
+				WRITE_LE_UINT32(data.data() + offset, 0xffffffff);
+			else
+				WRITE_LE_UINT32(data.data() + offset, 1);
+			reject(data);
+		}
+	}
+	void test_version8_requires_a_complete_table_and_payload() {
+		for (Buffer data : {TelltaleFixtures::version8Fixture(), TelltaleFixtures::version8CompressedFixture()}) {
+			while (!data.empty()) {
+				data.resize(data.size() - 1);
+				reject(data);
+			}
+		}
+	}
+	void test_version_fields_are_not_interchangeable() {
+		Buffer v7 = TelltaleFixtures::fixture();
+		Buffer v8 = TelltaleFixtures::version8Fixture();
+		WRITE_LE_UINT32(v7.data(), 8);
+		WRITE_LE_UINT32(v8.data(), 7);
+		reject(v7);
+		reject(v8);
+	}
+	void test_invalid_directory_count_has_a_specific_diagnostic() {
+		Buffer data = TelltaleFixtures::version8Fixture();
+		// A small count can also exceed the physical capacity of this table.
+		for (uint32 count : {10u, 0xffffffffu}) {
+			WRITE_LE_UINT32(data.data() + 49, count);
+			reject(data);
+			TS_ASSERT_EQUALS(error.code, "invalid_archive_table");
+			TS_ASSERT_EQUALS(error.detail, "Invalid directory count");
+		}
+	}
 	void test_short_block_read() {
 		Buffer b = TelltaleFixtures::compressed();
 		bool destroyed = false;

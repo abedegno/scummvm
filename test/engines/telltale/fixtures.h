@@ -198,6 +198,38 @@ inline ByteBuffer fixture(const char *name = "Alpha", const char *second = "Empt
 	out.push_back(ByteBuffer((const byte *)"abc", 3));
 	return out;
 }
+inline ByteBuffer version8Fixture() {
+	ByteBuffer table, out;
+	word(table, 0);
+	word(table, 2);
+	record(table, "Alpha", 0, 3);
+	record(table, "Empty", 3, 0);
+	for (uint32 v : {8u, 0u, 2u, 1u, 0u, 3u, 0u, 0u, 0u, 0u, 64u})
+		word(out, v);
+	out.push_back(0); // v8 reserved byte before decoded table length.
+	word(out, table.size());
+	out.push_back(table);
+	out.push_back(ByteBuffer((const byte *)"abc", 3));
+	return out;
+}
+inline ByteBuffer version8CompressedFixture() {
+	static const byte table[] = {
+		0x78, 0x9c, 0x63, 0x60, 0x60, 0x60, 0x60, 0x04, 0x62, 0x66, 0x20, 0x76,
+		0xcd, 0x4b, 0x61, 0x80, 0x02, 0x10, 0x17, 0x00, 0x0f, 0x9a, 0x01, 0x1f
+	};
+	static const byte block[] = {
+		0x78, 0x9c, 0x73, 0x72, 0x76, 0x01, 0x00, 0x01, 0x93, 0x00, 0xca
+	};
+	ByteBuffer out;
+	for (uint32 v : {8u, 0u, 2u, 2u, 1u, uint32(sizeof(block)), uint32(sizeof(block)), 0u, 0u, 0u, 0u, 64u})
+		word(out, v);
+	out.push_back(0); // v8 reserved byte before decoded table length.
+	word(out, 27); // decoded member table size.
+	word(out, sizeof(table));
+	out.push_back(ByteBuffer(table, sizeof(table)));
+	out.push_back(ByteBuffer(block, sizeof(block)));
+	return out;
+}
 inline TtarchArchive *open(const ByteBuffer &data, Diagnostic &error, const ReadLimits &limits = ReadLimits()) {
 	return TtarchArchive::open(new Common::MemoryReadStream(data.data(), data.size()), DisposeAfterUse::YES, limits, error);
 }

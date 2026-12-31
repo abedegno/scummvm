@@ -43,6 +43,7 @@ public:
 private:
 	struct SaveContext;
 	SaveContext *_saves = nullptr;
+	const ADGameDescription *_gameDescription = nullptr;
 
 	Common::Error playGame(const Common::FSNode &root);
 	Common::Error previewLegal(const Common::FSNode &root);

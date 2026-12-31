@@ -32,12 +32,15 @@ class FSNode;
 class Path;
 }
 
+struct ADGameDescription;
+
 namespace Telltale {
 
 class ScriptScheduler;
 struct ScriptResult;
 
-Common::Error runFoundation(const Common::FSNode &root, const Common::Path &reportPath);
+Common::Error runFoundation(const Common::FSNode &root, const Common::Path &reportPath,
+		const ADGameDescription *description = nullptr);
 
 Common::Error runSchedulerBoot(const Common::FSNode &root, const Common::Path &reportPath, bool system = false);
 Common::Error runProjectPhase(const Common::FSNode &root, const Common::Path &reportPath);

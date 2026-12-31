@@ -22,7 +22,7 @@
 #include "telltale/resources.h"
 #include "telltale/blowfish.h"
 #include "telltale/build_admission.h"
-#include "telltale/detection_tables.h"
+#include "engines/advancedDetector.h"
 
 namespace Telltale {
 
@@ -76,8 +76,36 @@ void ResourceStore::listArchiveMembers(uint index, Common::ArchiveMemberList &me
 
 bool ResourceStore::open(const Common::FSNode &root, const ReadLimits &limits, Diagnostic &error,
                          bool (*shouldCancel)(void *), void *context) {
+	const ADGameDescription *chapter1 = findGameDescription("tomi101");
+	if (!chapter1) {
+		close();
+		return fail(error, "unknown_game", "tomi101", "Chapter 1 descriptor is unavailable");
+	}
+	return openResolved(root, *chapter1, limits, error, shouldCancel, context, nullptr);
+}
+
+bool ResourceStore::openForGame(const Common::FSNode &root, const ADGameDescription &description,
+                                const ReadLimits &limits, Diagnostic &error,
+                                bool (*shouldCancel)(void *), void *context,
+                                Common::Array<Diagnostic> *archiveChecks) {
+	const ADGameDescription *selected = description.gameId ? findGameDescription(description.gameId) : nullptr;
+	if (!selected) {
+		close();
+		if (archiveChecks)
+			archiveChecks->clear();
+		return fail(error, "unknown_game", description.gameId ? description.gameId : "", "Unsupported Telltale episode");
+	}
+	return openResolved(root, *selected, limits, error, shouldCancel, context, archiveChecks);
+}
+
+bool ResourceStore::openResolved(const Common::FSNode &root, const ADGameDescription &description,
+                                 const ReadLimits &limits, Diagnostic &error,
+                                 bool (*shouldCancel)(void *), void *context,
+                                 Common::Array<Diagnostic> *archiveChecks) {
 	close();
-	if (!admitBuild(root, error))
+	if (archiveChecks)
+		archiveChecks->clear();
+	if (!Internal::admitBuild(root, description.filesDescriptions, error))
 		return false;
 	Common::FSList children;
 	Common::FSNode pack;
@@ -88,27 +116,38 @@ bool ResourceStore::open(const Common::FSNode &root, const ReadLimits &limits, D
 	children.clear();
 	if (!pack.getChildren(children, Common::FSNode::kListAll))
 		return fail(error, "missing_archive", pack.getName(), "Could not enumerate archive directory");
-	for (const auto *file = kGameDescriptions[0].filesDescriptions; file->fileName; ++file) {
+	for (const auto *file = description.filesDescriptions; file->fileName; ++file) {
 		if (shouldCancel && shouldCancel(context)) {
 			close();
 			return fail(error, "audit.cancelled", file->fileName, "Quit requested");
 		}
 		const Common::String name = Common::lastPathComponent(file->fileName, '/');
 		Common::FSNode node;
-		if (!Internal::findUniqueChild(children, name, file->fileName, false, node, error)) {
-			close();
-			return false;
+		Diagnostic check;
+		if (Internal::findUniqueChild(children, name, file->fileName, false, node, check)) {
+			TtarchArchive *archive = TtarchArchive::open(node.createReadStream(), DisposeAfterUse::YES, limits, check);
+			if (!archive)
+				check.resource = node.getName();
+			else if (!mount(node.getName(), archive, check)) {
+				close();
+				error = check;
+				return false;
+			}
 		}
-		TtarchArchive *archive = TtarchArchive::open(node.createReadStream(), DisposeAfterUse::YES, limits, error);
-		if (!archive) {
-			error.resource = node.getName();
-			close();
-			return false;
+
+		// Audits check every archive. The caller still gets the first failure.
+		if (archiveChecks)
+			archiveChecks->push_back(check);
+		if (!check.code.empty()) {
+			if (error.code.empty())
+				error = check;
+			if (!archiveChecks)
+				break;
 		}
-		if (!mount(node.getName(), archive, error)) {
-			close();
-			return false;
-		}
+	}
+	if (!error.code.empty()) {
+		close();
+		return false;
 	}
 	return true;
 }

@@ -22,6 +22,7 @@
 #include "common/config-manager.h"
 #include "common/fs.h"
 #include "common/textconsole.h"
+#include "engines/advancedDetector.h"
 
 #include "telltale/build_admission.h"
 #include "telltale/foundation.h"
@@ -31,13 +32,33 @@
 
 namespace Telltale {
 
-TelltaleEngine::TelltaleEngine(OSystem *system, const ADGameDescription *) : Engine(system) {
+TelltaleEngine::TelltaleEngine(OSystem *system, const ADGameDescription *description) : Engine(system),
+		_gameDescription(description) {
 }
 
 TelltaleEngine::~TelltaleEngine() = default;
 
 Common::Error TelltaleEngine::run() {
+	if (!_gameDescription)
+		return Common::Error(Common::kUnsupportedGameidError, "Missing Telltale episode descriptor");
 	const Common::FSNode root(ConfMan.getPath("path"));
+	if (ConfMan.hasKey("telltale_foundation_report")) {
+		const Common::Error result = runFoundation(root, ConfMan.getPath("telltale_foundation_report"), _gameDescription);
+		warning("Telltale foundation: %s", result.getDesc().c_str());
+		return Common::kNoError;
+	}
+	if (ConfMan.hasKey("telltale_script_audit") && ConfMan.getBool("telltale_script_audit")) {
+		Diagnostic error;
+		ResourceStore store;
+		ScriptAudit audit;
+		if (!store.openForGame(root, *_gameDescription, ReadLimits(), error) || !audit.inspectGame(store, error))
+			return Common::Error(Common::kReadingFailed, Common::String::format("%s: %s (%s)",
+			                     error.code.c_str(), error.detail.c_str(), error.resource.c_str()));
+		return Common::kNoError;
+	}
+	if (Common::String(_gameDescription->gameId).equalsIgnoreCase("tomi102"))
+		return Common::Error(Common::kUnsupportedGameidError,
+		                     "Chapter 2 is admitted for diagnostics only; its archive format is not supported for gameplay");
 	if (ConfMan.hasKey("telltale_menu_callback_report"))
 		return runMenuCallback(root, ConfMan.getPath("telltale_menu_callback_report"));
 	if (ConfMan.hasKey("telltale_legal_after_remove_report"))
@@ -60,24 +81,10 @@ Common::Error TelltaleEngine::run() {
 		return runSchedulerBoot(root, ConfMan.getPath("telltale_scheduler_system_report"), true);
 	if (ConfMan.hasKey("telltale_scheduler_boot_report"))
 		return runSchedulerBoot(root, ConfMan.getPath("telltale_scheduler_boot_report"));
-	if (ConfMan.hasKey("telltale_foundation_report")) {
-		const Common::Error result = runFoundation(root, ConfMan.getPath("telltale_foundation_report"));
-		warning("Telltale foundation: %s", result.getDesc().c_str());
-		return Common::kNoError;
-	}
 	Diagnostic error;
-	if (!admitBuild(root, error)) {
+	if (!admitBuild(root, *_gameDescription, error)) {
 		const Common::ErrorCode code = error.code == "missing_archive" ? Common::kNoGameDataFoundError : Common::kUnsupportedGameidError;
 		return Common::Error(code, Common::String::format("%s: %s (%s)", error.code.c_str(), error.detail.c_str(), error.resource.c_str()));
-	}
-
-	if (ConfMan.hasKey("telltale_script_audit") && ConfMan.getBool("telltale_script_audit")) {
-		ResourceStore store;
-		ScriptAudit audit;
-		if (!store.open(root, ReadLimits(), error) || !audit.inspectGame(store, error))
-			return Common::Error(Common::kReadingFailed, Common::String::format("%s: %s (%s)",
-			                     error.code.c_str(), error.detail.c_str(), error.resource.c_str()));
-		return Common::kNoError;
 	}
 
 	if ((ConfMan.hasKey("telltale_preview_legal") && ConfMan.getBool("telltale_preview_legal")) || ConfMan.hasKey("telltale_preview_output"))

@@ -26,6 +26,8 @@
 #include "common/hash-str.h"
 #include "telltale/ttarch.h"
 
+struct ADGameDescription;
+
 namespace Telltale {
 
 namespace Internal {
@@ -36,6 +38,10 @@ class ResourceStore : private Common::NonCopyable {
 public:
 	bool open(const Common::FSNode &root, const ReadLimits &limits, Diagnostic &error,
 	          bool (*shouldCancel)(void *) = nullptr, void *context = nullptr);
+	// A report can collect per-archive diagnostics without exposing a partially mounted store.
+	bool openForGame(const Common::FSNode &root, const ADGameDescription &description, const ReadLimits &limits,
+	                 Diagnostic &error, bool (*shouldCancel)(void *) = nullptr, void *context = nullptr,
+	                 Common::Array<Diagnostic> *archiveChecks = nullptr);
 	uint archiveCount() const { return _archives.size(); }
 	const Common::String &archiveName(uint index) const { return _archives[index].name; }
 	// Return the mounted spelling, or an empty string if there is no such member.
@@ -51,6 +57,9 @@ protected:
 	bool mount(const Common::String &name, TtarchArchive *archive, Diagnostic &error);
 
 private:
+	bool openResolved(const Common::FSNode &root, const ADGameDescription &description, const ReadLimits &limits,
+	                  Diagnostic &error, bool (*shouldCancel)(void *), void *context,
+	                  Common::Array<Diagnostic> *archiveChecks);
 	struct Resource {
 		Common::ArchiveMemberPtr member;
 		Common::String archiveName;

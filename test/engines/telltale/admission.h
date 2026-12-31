@@ -269,6 +269,57 @@ public:
 		}
 		TS_ASSERT(!files[ARRAYSIZE(expected)].fileName);
 	}
+
+	void test_episode_descriptors_are_distinct_and_audit_only() {
+		const ADGameDescription *chapter1 = Telltale::findGameDescription("tomi101");
+		const ADGameDescription *chapter2 = Telltale::findGameDescription("TOMI102");
+		TS_ASSERT(chapter1 != nullptr);
+		TS_ASSERT(chapter2 != nullptr);
+		if (!chapter1 || !chapter2)
+			return;
+
+		TS_ASSERT_EQUALS(Common::String(chapter1->gameId), "tomi101");
+		TS_ASSERT_EQUALS(Common::String(chapter2->gameId), "tomi102");
+		TS_ASSERT_EQUALS(Common::String(chapter1->extra ? chapter1->extra : ""), "");
+		TS_ASSERT_EQUALS(Common::String(chapter2->extra ? chapter2->extra : ""), "Archive diagnostics only");
+		TS_ASSERT(chapter1->flags & ADGF_UNSTABLE);
+		TS_ASSERT(chapter2->flags & ADGF_UNSTABLE);
+
+		const ADGameFileDescription *chapter1Files = chapter1->filesDescriptions;
+		const ADGameFileDescription *chapter2Files = chapter2->filesDescriptions;
+		for (uint i = 0; i < 4; ++i) {
+			TS_ASSERT(chapter1Files[i].fileName != nullptr);
+			TS_ASSERT(chapter2Files[i].fileName != nullptr);
+			TS_ASSERT(!Common::String(chapter1Files[i].fileName).equalsIgnoreCase(chapter2Files[i].fileName));
+		}
+		TS_ASSERT(!chapter1Files[4].fileName);
+		TS_ASSERT(!chapter2Files[4].fileName);
+
+		const ADGameFileDescription expectedChapter2[] = {
+			{ "Pack/1_MonkeyIsland102_pc_data.ttarch", 0, "bc5ae76dddd693c743dd0d81295343a7", 118155043 },
+			{ "Pack/2_MonkeyIsland102_pc_voice.ttarch", 0, "0eb42823e162074a94daa430cd84086d", 45189529 },
+			{ "Pack/3_MonkeyIsland102_pc_ms.ttarch", 0, "18cbd297d4d543f701d394f74877234e", 18005800 },
+			{ "Pack/4_MonkeyIsland102_pc_tx.ttarch", 0, "c8a253b401663f428ab2d4b16ada613b", 68591782 }
+		};
+		for (uint i = 0; i < ARRAYSIZE(expectedChapter2); ++i) {
+			TS_ASSERT_EQUALS(Common::String(chapter2Files[i].fileName), expectedChapter2[i].fileName);
+			TS_ASSERT_EQUALS(Common::String(chapter2Files[i].md5), expectedChapter2[i].md5);
+			TS_ASSERT_EQUALS(chapter2Files[i].fileSize, expectedChapter2[i].fileSize);
+		}
+	}
+
+	void test_episode_two_admission_does_not_fall_back_to_chapter_one() {
+		const ADGameDescription *chapter2 = Telltale::findGameDescription("tomi102");
+		TS_ASSERT(chapter2 != nullptr);
+		if (!chapter2)
+			return;
+
+		Telltale::Diagnostic error;
+		TS_ASSERT(admitFixture(error));
+		TS_ASSERT(!Telltale::admitBuild(Common::FSNode(Common::Path(_directory)), *chapter2, error));
+		TS_ASSERT_EQUALS(error.code, "missing_archive");
+		TS_ASSERT_EQUALS(error.resource, "Pack/1_MonkeyIsland102_pc_data.ttarch");
+	}
 };
 
 #endif

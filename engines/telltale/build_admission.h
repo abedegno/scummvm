@@ -26,10 +26,13 @@
 #include "telltale/diagnostic.h"
 
 struct ADGameFileDescription;
+struct ADGameDescription;
 
 namespace Telltale {
 
 bool admitBuild(const Common::FSNode &root, Diagnostic &error);
+bool admitBuild(const Common::FSNode &root, const ADGameDescription &description, Diagnostic &error);
+const ADGameDescription *findGameDescription(const Common::String &gameId);
 
 namespace Internal {
 

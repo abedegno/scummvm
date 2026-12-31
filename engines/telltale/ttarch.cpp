@@ -98,7 +98,7 @@ private:
 	Common::List<CachedBlock> _cache;
 	uint32 _cacheBytes = 0;
 
-	bool parseTable(ByteBuffer &table, uint64 capacity);
+	bool parseTable(ByteBuffer &table, uint64 capacity, Diagnostic &error);
 	bool loadBlock(uint32 block, ByteBuffer &buffer);
 };
 
@@ -110,14 +110,15 @@ bool ArchiveState::parse(Diagnostic &error) {
 	const uint32 kind = input->readUint32LE();
 	const uint32 mode = input->readUint32LE();
 	const uint32 count = input->readUint32LE();
-	if (version != 7 || encrypted > 1 || kind != 2 || (mode != 1 && mode != 2)) {
+	if ((version != 7 && version != 8) || encrypted > 1 || kind != 2 || (mode != 1 && mode != 2)) {
 		error.code = "unsupported_archive";
 		error.detail = "Unsupported archive version, encryption or file mode";
 		return false;
 	}
+	const bool version8 = version == 8;
 	if (((mode == 2) != (count != 0)) ||
 	    (count && (uint64(count) + 1) * sizeof(uint64) > _limits.maxDecodedTableBytes) ||
-	    !remaining(*input, uint64(count) * 4 + 28))
+	    !remaining(*input, uint64(count) * 4 + (version8 ? 29 : 28)))
 		return false;
 	if (encrypted) {
 		_cipher.reset(Internal::createChapterOneCipher(error));
@@ -142,12 +143,15 @@ bool ArchiveState::parse(Diagnostic &error) {
 		_physical.push_back(sum);
 	input->readUint32LE(); // priority
 	input->readUint32LE(); // secondary priority
-	if (input->readUint32LE() != 1 || input->readUint32LE() != 1)
+	const uint32 expectedFlag = version8 ? 0 : 1;
+	if (input->readUint32LE() != expectedFlag || input->readUint32LE() != expectedFlag)
 		return false;
 	const uint32 blockKB = input->readUint32LE();
-	if (!blockKB || uint64(blockKB) * 1024 > _limits.maxBlockBytes)
+	if (!blockKB || (version8 && blockKB != 64) || uint64(blockKB) * 1024 > _limits.maxBlockBytes)
 		return false;
 	_blockSize = blockKB * 1024;
+	if (version8 && input->readByte() != 0)
+		return false;
 	const uint32 decoded = input->readUint32LE();
 	if (count && !remaining(*input, 4))
 		return false;
@@ -170,14 +174,17 @@ bool ArchiveState::parse(Diagnostic &error) {
 	if (_cipher && !_cipher->decrypt(table.data(), decoded, error))
 		return false;
 	_payload = input->pos();
-	return parseTable(table, count ? uint64(count) * _blockSize : payloadSize);
+	return parseTable(table, count ? uint64(count) * _blockSize : payloadSize, error);
 }
 
-bool ArchiveState::parseTable(ByteBuffer &table, uint64 capacity) {
+bool ArchiveState::parseTable(ByteBuffer &table, uint64 capacity, Diagnostic &error) {
 	Common::MemoryReadStream s(table.data(), table.size());
 	const uint32 dirs = s.readUint32LE();
-	if (dirs > _limits.maxMembers || uint64(dirs) * 5 + 4 > uint64(s.size() - s.pos()))
+	if (dirs > _limits.maxMembers || uint64(dirs) * 5 + 4 > uint64(s.size() - s.pos())) {
+		error.code = "invalid_archive_table";
+		error.detail = "Invalid directory count";
 		return false;
+	}
 	for (uint32 i = 0; i < dirs; ++i) {
 		Common::String directory;
 		if (!readName(s, _limits.maxNameBytes, directory))
@@ -319,7 +326,7 @@ TtarchArchive *TtarchArchive::open(Common::SeekableReadStream *s, DisposeAfterUs
 	if (!state->parse(error)) {
 		if (error.code.empty()) {
 			error.code = "invalid_archive";
-			error.detail = "Invalid TTARCH v7 header or member table";
+			error.detail = "Invalid TTARCH header or member table";
 		}
 		return nullptr;
 	}
