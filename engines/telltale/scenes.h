@@ -15,6 +15,7 @@ struct SceneAgent {
 	Common::Array<ByteBuffer> inheritedInline;
 	// A nonzero joint is verified against the named parent's skeleton.
 	uint64 attachmentJoint = 0;
+	bool hasMissingExternalParent() const { return _externalParentMissing; }
 
 	bool hasAttachment(uint64 parent, uint64 joint) const {
 		return joint && attachmentJoint == joint && _attachmentParent == parent && _verifiedJoint == joint;
@@ -22,8 +23,11 @@ struct SceneAgent {
 
 private:
 	friend class SceneReader;
+	friend class SceneInlineReader;
 	uint64 _attachmentParent = 0;
 	uint64 _verifiedJoint = 0;
+	// Set only for external light parents absent from a resolved scene.
+	bool _externalParentMissing = false;
 };
 
 struct SceneDefinition {

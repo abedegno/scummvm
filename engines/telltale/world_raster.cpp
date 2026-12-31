@@ -237,8 +237,10 @@ bool WorldRaster::begin(Graphics::Surface &frame, const Common::Rect &viewport, 
 	_near = nearPlane;
 	const uint area = _rect.width() * _rect.height();
 	_depth.resize(area);
+	_pickDepth.resize(area);
 	_actor.resize(area);
 	memset(_depth.data(), 0, area * sizeof(float));
+	memset(_pickDepth.data(), 0, area * sizeof(float));
 	memset(_actor.data(), 0, area * sizeof(uint32));
 	return true;
 }
@@ -338,22 +340,31 @@ void WorldRaster::draw(const RGBAImage &image, const WorldPaint &paint,
 			continue;
 		const uint start = (y - _rect.top) * _rect.width() + x0 - _rect.left;
 		float *depth = _depth.data() + start;
+		float *pickDepth = _pickDepth.data() + start;
 		uint32 *owner = _actor.data() + start;
 		byte *dst = (byte *)_frame->getBasePtr(x0, y);
 		byte *mask = _hasGlow && (paint.glow || paint.writeDepth) ? _glowMask.data() + 4 * start : nullptr;
 		const double scale = 1 / (right.x - left.x);
-		for (int x = x0; x < x1; ++x, dst += 4, ++depth, ++owner) {
+		for (int x = x0; x < x1; ++x, dst += 4, ++depth, ++pickDepth, ++owner) {
 			const double frac = (x - left.x) * scale;
 			const float t = frac, s = 1 - frac;
 			const float zInv = left.q * s + right.q * t;
-			if (paint.testDepth && zInv < *depth)
+			float &testDepth = paint.pickOnly ? *pickDepth : *depth;
+			if (paint.testDepth && zInv < testDepth)
 				continue;
 			const float z = 1 / zInv;
 			if (!paint.pickOnly && !shade(image, paint, dst, mask ? mask + 4 * (x - x0) : nullptr,
 			                              diffuse, lightmap, z, left, right, s * z, t * z))
 				continue;
-			if (paint.writeDepth)
-				*depth = zInv;
+			if (paint.writeDepth) {
+				if (paint.pickOnly)
+					*pickDepth = zInv;
+				else {
+					*depth = zInv;
+					if (paint.writePickDepth)
+						*pickDepth = zInv;
+				}
+			}
 			if (paint.actor || paint.writeDepth)
 				*owner = paint.actor;
 		}

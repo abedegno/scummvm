@@ -61,8 +61,9 @@ bool coordinate(const byte *p, uint extent, int16 &value) {
 // Wrap at spaces before scaling the glyphs. Keep internal spacing and do not
 // split a long word. A CRLF pair is one explicit line break.
 bool layoutText(const Common::String &text, const Common::Rect *glyphs, float widthUnits,
-                float kerning, Common::Array<FontLine> &lines) {
-	if (!(widthUnits >= 0 && widthUnits <= 256 && kerning > 0 && kerning < 10))
+                float kerning, Common::Array<FontLine> &lines, uint lineLimit) {
+	if (!(widthUnits >= 0 && widthUnits <= 256 && kerning > 0 && kerning < 10) ||
+	    !lineLimit || lineLimit > 4096)
 		return false;
 	// At the reference resolution a width unit spans 100 unscaled pixels.
 	const float limit = widthUnits * 100 / kerning;
@@ -96,7 +97,7 @@ bool layoutText(const Common::String &text, const Common::Rect *glyphs, float wi
 			end = i;
 			spaces = 0;
 		}
-		if (width > 32768 || lines.size() >= 128)
+		if (width > 32768 || lines.size() >= lineLimit)
 			return false;
 	}
 	lines.push_back({first, end, width});

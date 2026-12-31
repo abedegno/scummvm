@@ -50,7 +50,7 @@ struct WorldPaint {
 	const RGBAImage *lightmap = nullptr;
 	uint32 actor = 0;
 	bool pickOnly = false, cullBack = false;
-	bool testDepth = true, writeDepth = true;
+	bool testDepth = true, writeDepth = true, writePickDepth = true;
 	Blend blend = kNormal;
 	bool glow = false;
 	bool mapped = false; // Lightmap with a separate bump map.
@@ -95,6 +95,7 @@ private:
 	Common::Rect _rect;
 	float _focal = 0, _near = 0;
 	Common::Array<float> _depth;
+	Common::Array<float> _pickDepth;
 	Common::Array<uint32> _actor;
 };
 

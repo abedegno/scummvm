@@ -93,6 +93,7 @@ public:
 		const Cinematic *timeline = nullptr;
 		const AnimationClip *animation = nullptr;
 		const ByteBuffer *bytes = nullptr;
+		bool terminalPoseOnly = false;
 	};
 	// These borrowed views remain valid only until the next script call.
 	void motions(uint scene, Common::Array<Motion> &out) const;
@@ -200,8 +201,12 @@ public:
 	const PropertySet *agentProperties(uint scene, uint agent) const;
 	float pathSpeedScale(const Common::String &name) const;
 	bool agentSelectable(const Common::String &name, bool authored) const;
+	bool agentSelectable(uint scene, uint agent, bool authored) const;
 	float selectionBrightness(uint scene, uint agent) const;
 	bool worldPose(uint scene, uint agent, AgentPose &result, Diagnostic &error, const PoseSource *motion = nullptr) const;
+	// HUD text may be authored below an external screen anchor which is not
+	// present in the local scene; keep in-scene transforms and stop at that root.
+	bool hudTextPose(uint scene, uint agent, AgentPose &result, Diagnostic &error) const;
 	// Poll callbacks must not re-enter the scheduler.
 	void setCancelPoll(bool (*callback)(void *), void *context) { _vm.setCancelPoll(callback, context); }
 
@@ -410,6 +415,7 @@ private:
 		IdleClock idleClock, faceIdleClock;
 		float idleCycle = 0;
 		uint32 idleSound = 0, idlePlayback = 0;
+		uint32 poseEpoch = 0;
 		const WalkCycle *cycle = nullptr;
 		WalkClock walk;
 		float distance = 0, lastWalk = -1;
@@ -467,6 +473,7 @@ private:
 	bool changeCamera(uint scene, uint camera, bool pop, bool replace = false);
 	bool authoredProperties(const SceneAgent &agent, PropertySet &values, Diagnostic &error);
 	bool resolveProperties(AgentObject &object, Diagnostic &error);
+	void removeAgentOverride(AgentObject &object, uint64 key);
 	uint _renderDelay = 0;
 	Common::List<AgentObject> _agentObjects; // Stable registry keys and closure addresses.
 	struct MenuPlayback {
@@ -491,8 +498,12 @@ private:
 	bool initPosition(AgentObject &object, Diagnostic &error);
 	struct Timeline {
 		struct Binding {
+			Binding() : target(0), object(nullptr), poseEpoch(0) {}
+			Binding(uint target, AgentObject *object, uint32 poseEpoch = 0)
+				: target(target), object(object), poseEpoch(poseEpoch) {}
 			uint target;
 			AgentObject *object;
+			uint32 poseEpoch;
 		};
 		Cinematic clip;
 		CinematicSound sounds;
@@ -543,6 +554,10 @@ private:
 		Common::HashMap<uint32, uint32> exchanges;
 	};
 	struct DialogPlayback {
+		struct Visibility {
+			AgentObject *object;
+			bool hidden;
+		};
 		struct Attachment {
 			AgentObject *child;
 			int parent;
@@ -551,6 +566,8 @@ private:
 			bool detached;
 		};
 		Common::Array<Attachment> attachments;
+		Common::Array<Visibility> visibility;
+		bool visibilityCaptured = false;
 		Common::String name;
 		DialogPlan plan;
 		DialogFile *conversation = nullptr;
@@ -583,6 +600,7 @@ private:
 	DialogPlayback *dialogById(uint32 id);
 	bool validDialogHandle(const PropertyValue *value) const;
 	DialogFile *dialogFile(const Common::String &name, Diagnostic &error);
+	uint32 previousDialogExchange(const Common::String &filename, const Common::String &item) const;
 	bool openDialog(DialogFile &file, const Common::String &item, uint scene, Diagnostic &error);
 	bool openConversation(const Common::String &filename, const Common::String &name, const Common::String &branch,
 	                      uint scene, Diagnostic &error);
@@ -597,6 +615,8 @@ private:
 	                           bool attachRoot, Diagnostic &error);
 	bool commitDialogActions(const DialogPlayback &dialog, Diagnostic &error);
 	bool finishExchange(DialogPlayback &dialog, uint32 budget, Diagnostic &error);
+	void captureDialogVisibility(DialogPlayback &dialog);
+	void restoreDialogVisibility(DialogPlayback &dialog);
 	bool applyDialogBlocking(uint scene, const Cinematic &clip, Diagnostic &error);
 	bool updateExchange(DialogPlayback &dialog, uint32 budget, Diagnostic &error);
 	struct ControllerObject {
@@ -619,8 +639,21 @@ private:
 		float length = 0, time = 0;
 		bool stopped = false;
 		const void *handle = nullptr;
+		void fade(float now, float seconds, float from, float to) {
+			fadeFrom = from;
+			fadeStart = now;
+			fadeDuration = seconds;
+			fadeTo = to;
+			contribution = seconds == 0 ? to : from;
+		}
+	};
+	struct TerminalPose {
+		uint scene = 0, agent = 0, target = 0;
+		uint32 poseEpoch = 0;
+		Cinematic clip;
 	};
 	Common::List<ControllerObject> _controllers; // Published handles keep a stable registry key.
+	Common::HashMap<uint64, TerminalPose> _terminalPoses;
 	uint32 _nextChorePlayback = 0;
 	void releaseWaitedChores();
 	enum { kMaxControllers = 4096 };
@@ -633,6 +666,8 @@ private:
 	static int chorePlay(State *state);
 	static int chorePlayAndWait(State *state);
 	static bool signedChorePriority(State *state, int index, int &priority);
+	static bool mirroredTimelineTarget(const CinematicTarget &target, const CinematicTarget &bound,
+	                                   const Common::Array<CinematicResource> &resources);
 	static int waitForController(State *state);
 	static int playAnimation(State *state);
 	static int controllerGetTime(State *state);
@@ -714,7 +749,8 @@ private:
 	AgentSlot &agentSlot(uint scene, uint agent) const;
 	const AgentObject *existingAgent(uint scene, uint agent) const;
 	bool parentIndex(uint scene, uint agent, const SceneInlineTransform &transform, int &result) const;
-	bool resolvePose(uint scene, uint agent, int forbidden, AgentPose &result, Diagnostic &error, const PoseSource *motion = nullptr) const;
+	bool resolvePose(uint scene, uint agent, int forbidden, AgentPose &result, Diagnostic &error,
+	                 const PoseSource *motion = nullptr, bool allowMissingOuterParent = false) const;
 	bool attach(AgentObject &child, const AgentObject &parent, bool keepWorld);
 	static int agentRestore(State *state);
 	static int agentGetPos(State *state);
@@ -728,7 +764,8 @@ private:
 	static int agentSetWorldPosFromScreenPos(State *state);
 	enum PositionSpace { kLocalSpace, kWorldSpace };
 	AgentObject *positionAgent(State *state, PositionSpace space);
-	bool placeAtNearPlane(AgentObject &object, const SceneInlineVector &screen);
+	bool placeAtNearPlane(AgentObject &object, const SceneInlineVector &screen,
+			bool fixedWorldZ = false, double worldZ = 0);
 	bool uiCamera(const AgentObject &object, SceneInlineVector &origin, double &halfHeight);
 	static int agentGetProperties(State *state);
 	static int gameLogicSetAgent(State *state);

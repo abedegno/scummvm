@@ -24,6 +24,7 @@
 #define TELLTALE_WORLD_VIEW_H
 
 #include "telltale/agent_pose.h"
+#include "telltale/scene_inline.h"
 #include "telltale/world_motion.h"
 #include "telltale/world_light.h"
 #include "telltale/world_raster.h"
@@ -56,13 +57,18 @@ private:
 		Common::Array<PropertyValue::TextureOverride> overrides;
 		Common::Array<Common::String> groups;
 	};
+	static uint drawPassCount(bool animatedOverlay) { return animatedOverlay ? 4 : 2; }
+	static bool inDrawPass(const Actor &actor, bool animatedOverlay, uint pass) {
+		return !animatedOverlay || actor.testDepth == (pass >= 2);
+	}
 
 	struct SelectionBox {
 		Common::String name;
-		uint agent;
+		uint agent, parent = 0xffffffff;
 		Math::Vector3d low, high;
 		bool read(const PropertySet *props, bool rendered);
 	};
+	void markJointAttachedPickThrough();
 
 	void orderActors();
 	bool selectMesh(const ResourceStore &store, Actor &actor, const PropertySet *props, const Common::String &name, Diagnostic &error);
@@ -92,6 +98,10 @@ private:
 	Common::Array<WorldPoint> _points;
 	Common::Array<Actor> _actors;
 	Common::Array<SelectionBox> _boxes;
+	Common::Array<byte> _selectable;
+	Common::Array<byte> _transparentPickDepth;
+	Common::Array<uint> _attachmentParents;
+	Common::Array<byte> _jointAttached;
 	RGBAImage _white;
 	Common::Array<WorldMesh> _meshes;
 	Common::HashMap<Common::String, RGBAImage, Common::IgnoreCase_Hash, Common::IgnoreCase_EqualTo> _images;

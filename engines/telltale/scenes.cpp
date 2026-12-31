@@ -338,17 +338,35 @@ bool SceneReader::loadResolved(const ResourceStore &resources, const Common::Str
 	};
 	Common::HashMap<Common::String, Common::Array<Attachment>,
 	                Common::IgnoreCase_Hash, Common::IgnoreCase_EqualTo> children;
+	AgentIndex sceneAgents;
+	for (const auto &agent : result.agents)
+		sceneAgents[agent.name] = &agent;
 	Common::Array<uint> ready;
 	for (uint i = 0; i < result.agents.size(); ++i) {
 		SceneInlineTransform candidate;
-		if (SceneInlineReader::attachmentCandidate(result.agents[i], candidate))
-			children[candidate.parentName].push_back({i, candidate.symbol});
-		else
+		if (!SceneInlineReader::attachmentCandidate(result.agents[i], candidate)) {
 			ready.push_back(i);
+			continue;
+		}
+		if (sceneAgents.contains(candidate.parentName)) {
+			children[candidate.parentName].push_back({i, candidate.symbol});
+		} else {
+			bool lightModule = false;
+			for (const auto &resource : result.agents[i].propertyResources)
+				lightModule |= resource.equalsIgnoreCase("light.prop");
+			if (!lightModule) {
+				children[candidate.parentName].push_back({i, candidate.symbol});
+				continue;
+			}
+			// A scene can retain light records after omitting their authored rig parent.
+			// Keep these unbound; present parents still require a verified joint.
+			result.agents[i]._externalParentMissing = true;
+			ready.push_back(i);
+		}
 	}
 
 	// Each actor has at most one parent and enters the queue at most once.
-	// Cycles, missing parents and unverified joints remain unbound and fail
+	// Cycles and unverified joints on present parents remain unbound and fail
 	// on inline access, preserving the opaque scene reader's error contract.
 	uint remainingSources = 32;
 	for (uint i = 0; i < ready.size() && remainingSources; ++i) {

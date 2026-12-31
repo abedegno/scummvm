@@ -49,18 +49,31 @@ IdleClock ScriptScheduler::idleClock(uint scene, uint agent, uint64 key) const {
 
 void ScriptScheduler::motions(uint scene, Common::Array<Motion> &out) const {
 	out.clear();
-	auto add = [&](const Timeline &timeline, float time, int priority, float contribution) {
+	Common::HashMap<Common::String, const ControllerObject *, Common::IgnoreCase_Hash, Common::IgnoreCase_EqualTo> latestHeld;
+	for (const auto &controller : _controllers) {
+		const auto *resource = controller.timeline.clip.heldAnimation();
+		if (resource && controller.timeline.bindings.size() == 1) {
+			const auto &object = *controller.timeline.bindings.front().object;
+			if (object.scene == scene) {
+				const Common::String key = Common::String::format("%u:%u:%s", object.scene, object.agent, resource->reference.c_str());
+				latestHeld[key] = &controller;
+			}
+		}
+	}
+	auto add = [&](const Timeline &timeline, float time, int priority, float contribution, bool terminalPoseOnly, uint onlyTarget) {
 		for (const auto &bind : timeline.bindings) {
-			if (bind.object->scene != scene)
+			if (bind.object->scene != scene || (onlyTarget != 0xffffffff && bind.target != onlyTarget))
 				continue;
 			out.emplace_back();
 			auto &motion = out.back();
 			motion.agent = bind.object->agent;
 			motion.target = bind.target;
 			motion.timeline = &timeline.clip;
-			motion.priority = priority;
+			// A retained endpoint is a fallback beneath authored idles and walking.
+			motion.priority = terminalPoseOnly ? -2000000 : priority;
 			motion.time = time;
 			motion.contribution = contribution;
+			motion.terminalPoseOnly = terminalPoseOnly;
 		}
 	};
 	// Above an actor's base idle and below expressions and explicit chores.
@@ -71,7 +84,8 @@ void ScriptScheduler::motions(uint scene, Common::Array<Motion> &out) const {
 		out.emplace_back();
 		auto &motion = out.back();
 		motion.agent = object.agent;
-		motion.time = object.walk.phase() * cycle.duration;
+		motion.time = cycle.hasLayeredTimeline() ? object.walk.timelineTime() :
+		              object.walk.phase() * cycle.duration;
 		motion.contribution = object.walk.weight();
 		motion.priority = -750000;
 		if (!cycle.chore.targets().empty()) {
@@ -83,13 +97,53 @@ void ScriptScheduler::motions(uint scene, Common::Array<Motion> &out) const {
 	}
 	for (const auto &dialog : _dialogs)
 		if (dialog.started && !dialog.cancelled)
-			add(dialog.timeline, dialog.elapsed, 0, 1);
-	for (const auto &controller : _controllers) {
-		if (controller.stopped || controller.time >= controller.length || controller.contribution <= 0)
+			add(dialog.timeline, dialog.elapsed, 0, 1, false, 0xffffffff);
+	for (const auto &entry : _terminalPoses) {
+		const auto &pose = entry._value;
+		if (pose.scene != scene || pose.target >= pose.clip.targets().size())
 			continue;
-		if (!controller.timeline.bindings.empty()) {
-			add(controller.timeline, controller.time, controller.priority, controller.contribution);
-		} else if (controller.targetScene == scene && !controller.animationName.empty()) {
+		const AgentObject *object = existingAgent(scene, pose.agent);
+		if (!object || object->poseEpoch != pose.poseEpoch)
+			continue;
+		out.emplace_back();
+		auto &motion = out.back();
+		motion.agent = pose.agent;
+		motion.target = pose.target;
+		motion.timeline = &pose.clip;
+		motion.time = pose.clip.duration();
+		motion.priority = -2000000;
+		motion.terminalPoseOnly = true;
+	}
+	for (const auto &controller : _controllers) {
+		if (controller.stopped || controller.contribution <= 0)
+			continue;
+		if (controller.time < controller.length && !controller.timeline.bindings.empty()) {
+			add(controller.timeline, controller.time, controller.priority, controller.contribution, false, 0xffffffff);
+		} else if (controller.time >= controller.length && !controller.timeline.bindings.empty()) {
+			if (const auto *resource = controller.timeline.clip.heldAnimation()) {
+				if (controller.timeline.bindings.size() != 1 || controller.timeline.bindings.front().object->scene != scene)
+					continue;
+				const auto &object = *controller.timeline.bindings.front().object;
+				const Common::String key = Common::String::format("%u:%u:%s", object.scene, object.agent, resource->reference.c_str());
+				const auto newest = latestHeld.find(key);
+				if (newest != latestHeld.end() && newest->_value == &controller)
+					add(controller.timeline, controller.length, controller.priority, controller.contribution, false, 0xffffffff);
+			} else {
+				for (const auto &binding : controller.timeline.bindings) {
+					const auto &object = *binding.object;
+					if (object.scene != scene || binding.poseEpoch != object.poseEpoch)
+						continue;
+					if (controller.timeline.clip.targetHasPose(binding.target)) {
+						bool terminalPose = false;
+						for (uint index : controller.timeline.clip.targets()[binding.target].resources)
+							terminalPose |= controller.timeline.clip.terminalAnimation(index);
+						if (terminalPose)
+							add(controller.timeline, controller.timeline.clip.duration(), controller.priority,
+							    controller.contribution, true, binding.target);
+					}
+				}
+			}
+		} else if (controller.time < controller.length && controller.targetScene == scene && !controller.animationName.empty()) {
 			out.emplace_back();
 			auto &motion = out.back();
 			motion.agent = controller.targetAgent;
@@ -143,6 +197,7 @@ int ScriptScheduler::playAnimation(State *state) {
 			controller->targetScene = object->scene;
 			controller->targetAgent = object->agent;
 			controller->priority = (uint)priority;
+			++object->poseEpoch;
 		}
 	}
 	if (!controller)
@@ -197,12 +252,8 @@ int ScriptScheduler::controllerFadeTo(State *state) {
 	auto *controller = count == 3 ? scheduler.rootedController(state) : nullptr;
 	if (!controller)
 		return luaL_error(state, "Expected an active animation controller");
-	controller->fadeFrom = controller->contribution;
-	controller->fadeStart = scheduler._time;
-	controller->fadeDuration = duration;
-	controller->fadeTo = to;
-	if (duration == 0)
-		controller->contribution = to;
+	const float from = controller->contribution;
+	controller->fade(scheduler._time, duration, from, to);
 	return 0;
 }
 

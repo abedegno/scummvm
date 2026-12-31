@@ -41,12 +41,15 @@ public:
 	bool drawTitles(const ScriptScheduler &scheduler, Graphics::Surface &frame, Diagnostic &error);
 	bool drawOverlay(const ScriptScheduler &scheduler, Graphics::Surface &frame, Diagnostic &error);
 	bool drawMenu(const ScriptScheduler &scheduler, Graphics::Surface &frame, Diagnostic &error);
+	bool hasVisibleScene(const ScriptScheduler &scheduler, const Common::String &name = Common::String()) const;
 	bool modal() const { return _modal; }
 	uint32 drawnSubtitle() const { return _drawnSubtitle; }
 	Common::String pick(int x, int y) const;
 	Common::String triggerAt(int x, int y) const;
 
 private:
+	friend struct HudViewTestAccess;
+	static float lineSpacing(float leading, bool externallyPinned);
 	struct Layer {
 		uint agent;
 		int32 order;
@@ -98,7 +101,7 @@ private:
 	bool drawMesh(const ScriptScheduler &scheduler, Graphics::Surface &frame, const Scene &scene, uint agent,
 	              const AgentPose &pose, float focal, Diagnostic &error);
 	bool drawText(const ScriptScheduler &scheduler, Graphics::Surface &frame, const Scene &scene, uint agent,
-	              const Math::Vector3d &position, float focal, Diagnostic &error);
+	              const Math::Vector3d &position, float focal, bool externalParent, Diagnostic &error);
 	bool decode(const TextureDefinition &file, RGBAImage &image, Diagnostic &error);
 	const Face *face(const Common::String &name, Diagnostic &error);
 	const RGBAImage *texture(const Common::String &name, Diagnostic &error);

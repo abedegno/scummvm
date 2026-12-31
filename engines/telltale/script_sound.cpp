@@ -22,6 +22,7 @@
 #include "telltale/script_scheduler.h"
 #include "telltale/lua50/lauxlib.h"
 #include "telltale/lua50/lstate.h"
+#include "common/debug.h"
 
 #include <float.h>
 
@@ -243,10 +244,18 @@ int ScriptScheduler::soundPlay(State *state) {
 	scheduler._sounds.emplace_back();
 	auto &track = scheduler._sounds.back();
 	char message[256] = {};
+	bool missingEffect = false;
 	{
 		Diagnostic error;
-		if (!SoundReader::load(*scheduler._resources, resource->string, track.data, error))
-			Common::sprintf_s(message, "%s: %s: %s", error.code.c_str(), resource->string.c_str(), error.detail.c_str());
+		if (!SoundReader::load(*scheduler._resources, resource->string, track.data, error)) {
+			missingEffect = error.code == "missing_resource" && error.resource.hasSuffixIgnoreCase(".aud");
+			if (missingEffect) {
+				warning("Telltale: Missing sound effect %s", error.resource.c_str());
+				track.stopped = true;
+			} else {
+				Common::sprintf_s(message, "%s: %s: %s", error.code.c_str(), resource->string.c_str(), error.detail.c_str());
+			}
+		}
 	}
 	if (*message) {
 		scheduler._sounds.pop_back();
@@ -330,6 +339,21 @@ int ScriptScheduler::soundControl(State *state) {
 				track.ambient = value;
 			else if (!strcmp(setter, "ControllerSetMusic"))
 				track.music = value;
+		}
+		return 0;
+	}
+	if (!strcmp(setter, "ControllerFadeIn") || !strcmp(setter, "ControllerFadeOut")) {
+		const double seconds = lua_tonumber(state, 2);
+		if (lua_type(state, 2) != LUA_TNUMBER || !(seconds >= 0 && seconds <= 3600))
+			return luaL_error(state, "Invalid fade duration");
+		auto *controller = scheduler.rootedController(state);
+		if (!controller)
+			return luaL_error(state, "Unknown sound or animation controller");
+		if (!strcmp(setter, "ControllerFadeOut")) {
+			controller->fade(scheduler._time, seconds, controller->contribution, 0);
+		} else {
+			const float contribution = controller->contribution;
+			controller->fade(scheduler._time, seconds, 0, contribution);
 		}
 		return 0;
 	}

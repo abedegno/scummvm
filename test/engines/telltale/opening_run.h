@@ -72,6 +72,76 @@ public:
 		TS_ASSERT(!read(route, "216001 inspect late"));
 	}
 
+	void testUIObservationNamesVisibleScenesWithoutInventingPlayerState() {
+		Common::Array<Common::String> scenes;
+		scenes.push_back("ui_main");
+		scenes.push_back("ui_overlay");
+		scenes.push_back("ui_subtitle");
+		scenes.push_back("ui_credits");
+		scenes.push_back("ui_creditsText");
+		Common::JSONValue observed = Telltale::OpeningRun::makeUIObservation(scenes, true);
+		TS_ASSERT_EQUALS(observed.child("mode")->asString(), "ui");
+		TS_ASSERT_EQUALS(observed.child("ui_label")->asString(), "credits");
+		TS_ASSERT(observed.child("cursor_visible")->asBool());
+		TS_ASSERT_EQUALS(observed.child("ui_scenes")->asArray().size(), 5u);
+		TS_ASSERT_EQUALS(observed.child("ui_scenes")->asArray()[3]->asString(), "ui_credits");
+		TS_ASSERT(!observed.hasChild("act"));
+		TS_ASSERT(!observed.hasChild("position"));
+
+		scenes.clear();
+		scenes.push_back("ui_main");
+		scenes.push_back("ui_overlay");
+		scenes.push_back("ui_subtitle");
+		scenes.push_back("ui_menu");
+		Common::JSONValue menu = Telltale::OpeningRun::makeUIObservation(scenes, false);
+		TS_ASSERT_EQUALS(menu.child("ui_label")->asString(), "menu");
+		TS_ASSERT_EQUALS(menu.child("ui_scenes")->asArray().size(), 4u);
+		TS_ASSERT(!menu.child("cursor_visible")->asBool());
+	}
+
+	void testPausedWorldRemainsAGameplayObservation() {
+		Common::Array<Telltale::ScriptScheduler::SceneRegistration> scenes;
+		Telltale::ScriptScheduler::SceneRegistration world;
+		world.active = true;
+		world.hidden = true;
+		world.world = true;
+		scenes.push_back(world);
+		TS_ASSERT(Telltale::OpeningRun::hasActiveWorld(scenes));
+
+		scenes.clear();
+		world.active = false;
+		scenes.push_back(world);
+		TS_ASSERT(!Telltale::OpeningRun::hasActiveWorld(scenes));
+	}
+
+	void testVisibleUiMapIsReportedEvenWhenItsSceneIsAWorld() {
+		Common::Array<Telltale::ScriptScheduler::SceneRegistration> scenes;
+		Telltale::ScriptScheduler::SceneRegistration map;
+		map.name = "ui_map";
+		map.active = true;
+		map.world = true;
+		scenes.push_back(map);
+		Telltale::ScriptScheduler::SceneRegistration menu;
+		menu.name = "ui_menu";
+		menu.active = true;
+		scenes.push_back(menu);
+		Telltale::ScriptScheduler::SceneRegistration hidden;
+		hidden.name = "ui_dialog";
+		hidden.active = true;
+		hidden.hidden = true;
+		scenes.push_back(hidden);
+		Telltale::ScriptScheduler::SceneRegistration inactive;
+		inactive.name = "ui_subtitle";
+		scenes.push_back(inactive);
+
+		const auto visible = Telltale::OpeningRun::visibleUIScenes(scenes);
+		TS_ASSERT_EQUALS(visible.size(), 2u);
+		if (visible.size() == 2) {
+			TS_ASSERT_EQUALS(visible[0], "ui_map");
+			TS_ASSERT_EQUALS(visible[1], "ui_menu");
+		}
+	}
+
 	void testInvalidRouteKeepsPreviousCommands() {
 		Telltale::OpeningRoute route;
 		TS_ASSERT(read(route, "1 down tab\n2 up tab\n3 inspect inventory"));

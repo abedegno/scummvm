@@ -27,6 +27,36 @@
 namespace Telltale {
 
 struct IdleAudioTestAccess {
+	static bool setupControllerSounds(ScriptScheduler &scheduler, const CinematicSound &audio, Diagnostic &error) {
+		scheduler._scenes.emplace_back();
+		auto &scene = scheduler._scenes.back();
+		scene.name = "music";
+		scene.active = true;
+		for (uint i = 0; i < 2; ++i) {
+			scheduler._controllers.emplace_back();
+			auto &controller = scheduler._controllers.back();
+			controller.targetScene = 0;
+			controller.playback = i + 1;
+			controller.time = 1.5f;
+			controller.length = 6;
+			controller.contribution = i ? 1 : .75f;
+			controller.paused = !i;
+			controller.timeline.sounds = audio;
+			controller.timeline.hasSound = true;
+		}
+		return scheduler.updateCues(error);
+	}
+
+	static bool setControllerContribution(ScriptScheduler &scheduler, uint index, float contribution, Diagnostic &error) {
+		if (index >= scheduler._controllers.size())
+			return false;
+		auto it = scheduler._controllers.begin();
+		while (index--)
+			++it;
+		it->contribution = contribution;
+		return scheduler.updateCues(error);
+	}
+
 	static void setup(ScriptScheduler &scheduler) {
 		scheduler._scenes.emplace_back();
 		scheduler._scenes.back().world = true;
@@ -426,6 +456,46 @@ public:
 		TS_ASSERT(cues.empty());
 		scheduler.reset();
 		TS_ASSERT(scheduler.activeCues().empty());
+	}
+
+	void testControllerFadeContributionReachesOnlyItsActiveAudioCues() {
+		Diagnostic error;
+		Writer w;
+		w.header(1, false);
+		w.track("tap.wav", false, 4);
+		w.target("Actor", 1);
+		Store store;
+		Sound sound;
+		Cinematic movie;
+		TS_ASSERT(store.add({"Tap.aud"}, error));
+		TS_ASSERT(movie.parse({"show.chore", w.bytes}, error));
+		TS_ASSERT(sound.load(store, movie, error));
+		Common::Array<Cue> source;
+		TS_ASSERT(sound.sample(1.5f, source));
+		TS_ASSERT_EQUALS(source.size(), 1U);
+		if (source.size() != 1)
+			return;
+		TS_ASSERT_EQUALS(source[0].type, Cue::kMusic);
+
+		Telltale::ScriptScheduler scheduler;
+		TS_ASSERT(scheduler.initialize(error, &store));
+		TS_ASSERT(Telltale::IdleAudioTestAccess::setupControllerSounds(scheduler, sound, error));
+		const auto &cues = scheduler.activeCues();
+		TS_ASSERT_EQUALS(cues.size(), 2U);
+		if (cues.size() != 2)
+			return;
+		TS_ASSERT_EQUALS(cues[0].playback, 1U);
+		TS_ASSERT_EQUALS(cues[0].speed, 0.0f); // Paused playback holds its source position while its fade is sampled.
+		TS_ASSERT_DELTA(cues[0].gain, source[0].gain * .75f, .0001f);
+		TS_ASSERT_DELTA(cues[1].gain, source[0].gain, .0001f); // The other controller keeps its authored gain.
+
+		TS_ASSERT(Telltale::IdleAudioTestAccess::setControllerContribution(scheduler, 0, .25f, error));
+		TS_ASSERT_DELTA(cues[0].gain, source[0].gain * .25f, .0001f);
+		TS_ASSERT_DELTA(cues[1].gain, source[0].gain, .0001f);
+		TS_ASSERT(Telltale::IdleAudioTestAccess::setControllerContribution(scheduler, 0, 0, error));
+		TS_ASSERT_DELTA(cues[0].gain, 0.0f, .0001f);
+		TS_ASSERT_DELTA(cues[1].gain, source[0].gain, .0001f);
+		scheduler.reset();
 	}
 
 	void test_sound_occurrences_follow_time_resets_gaps_and_backward_seeks_without_a_catalog() {

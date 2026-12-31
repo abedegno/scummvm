@@ -55,6 +55,9 @@ private:
 // are substituted. Input handling, scripts, drawing and mixing use playGame.
 class OpeningRun : private Common::NonCopyable {
 public:
+	static Common::JSONValue makeUIObservation(const Common::Array<Common::String> &scenes, bool cursorVisible);
+	static bool hasActiveWorld(const Common::Array<ScriptScheduler::SceneRegistration> &scenes);
+	static Common::Array<Common::String> visibleUIScenes(const Common::Array<ScriptScheduler::SceneRegistration> &scenes);
 	bool begin(const Common::Path &report, const Common::String &run, bool record, const Common::Path &route, Diagnostic &error);
 	Audio::Mixer *mixer() { return &_mixer; }
 	float gameTime() const { return _origin + (_frame - _base) / 60.0f; }

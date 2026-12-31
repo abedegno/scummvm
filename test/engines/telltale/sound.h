@@ -170,6 +170,53 @@ public:
 		TS_ASSERT_EQUALS(tracks.back().volume, 1.0f);
 		TS_ASSERT(tracks.back().looping);
 	}
+
+	void test_script_sound_missing_optional_effect_returns_inert_controller() {
+		Diagnostic error;
+		Store store;
+		TS_ASSERT(store.add(fixture(), error));
+		Telltale::ScriptScheduler scheduler;
+		TS_ASSERT(scheduler.initialize(error, &store));
+		uint32 id;
+		auto result = scheduler.startAuthored(R"lua(
+			local missing = SoundPlay("absent.wav")
+			assert(not ControllerIsPlaying(missing))
+			ControllerSetLooping(missing, true)
+			ControllerFadeOut(missing, 0.25)
+			ControllerStop(missing)
+		)lua", "missing effect", 1000, id);
+		TSM_ASSERT(result.error.detail.c_str(), result.status == Telltale::ScriptStatus::Complete);
+		TS_ASSERT_EQUALS(scheduler.soundTracks().size(), 1U);
+		if (scheduler.soundTracks().size() != 1)
+			return;
+		TS_ASSERT(scheduler.soundTracks().front().stopped);
+
+		result = scheduler.startAuthored("SoundPlayAndWait('absent.wav')", "missing effect wait", 1000, id);
+		TS_ASSERT(result.status == Telltale::ScriptStatus::Yielded);
+		result = scheduler.dispatch(0, 1000);
+		TSM_ASSERT(result.error.detail.c_str(), result.status == Telltale::ScriptStatus::Complete);
+	}
+
+	void test_script_sound_keeps_missing_voices_and_invalid_effects_strict() {
+		Diagnostic error;
+		Store effects;
+		TS_ASSERT(effects.add(fixture(), error));
+		Telltale::ScriptScheduler scheduler;
+		TS_ASSERT(scheduler.initialize(error, &effects));
+		uint32 id;
+		auto result = scheduler.startAuthored("SoundPlay('absent.vox')", "missing voice", 1000, id);
+		TS_ASSERT(result.status == Telltale::ScriptStatus::RuntimeError);
+		TS_ASSERT(result.error.detail.contains("missing_resource"));
+
+		Store wrongEncoding;
+		TS_ASSERT(wrongEncoding.add(voice(), error));
+		Telltale::ScriptScheduler malformedScheduler;
+		TS_ASSERT(malformedScheduler.initialize(error, &wrongEncoding));
+		result = malformedScheduler.startAuthored("SoundPlay('Wind.aud')", "wrong effect encoding", 1000, id);
+		TS_ASSERT(result.status == Telltale::ScriptStatus::RuntimeError);
+		TS_ASSERT(result.error.detail.contains("unsupported_sound_encoding"));
+	}
+
 	void test_reads_wideband_and_ultrawideband_voices_by_member_name() {
 		AmbientSound sound;
 		Diagnostic error;

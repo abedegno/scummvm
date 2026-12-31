@@ -88,6 +88,7 @@ const uint64 kFontReferenceKey = 0x090cae1bfd36f6d1ULL;
 const uint64 kFirstTextKey = 0x438c7970f5adbcb5ULL;
 const uint64 kSecondTextKey = 0x4e9d04b11a2be74dULL;
 const uint64 kSymbolKey = 0x990221055fe50803ULL;
+const uint64 kInitiallyVisibleKey = 0x2aa2de83fb51649cULL;
 
 bool fail(Diagnostic &error, const char *code, const char *detail) {
 	error.code = code;
@@ -445,6 +446,7 @@ bool wrongTransformType(uint64 key, uint64 type) {
 	       (key == kRenderGlobalScaleKey && type != kFloat) ||
 	       (key == kPositionKey && type != kVector) ||
 	       (key == kQuaternionKey && type != kQuaternion) ||
+	       (key == kInitiallyVisibleKey && type != kBool) ||
 	       (key == kSymbolKey && type != kSymbol);
 }
 
@@ -453,6 +455,7 @@ struct InlineState {
 	PropertySet *properties = nullptr;
 	SceneInlineTransform transform;
 	Common::Array<uint64> keys, types;
+	bool initiallyHidden = false;
 	uint32 bytes = 0;
 };
 
@@ -507,6 +510,8 @@ bool readLayer(const ByteBuffer &bytes, InlineState &state, Diagnostic &error) {
 			PropertyValue value;
 			if (!readEntry(cursor, type, key, state.extended, value))
 				return fail(error, "scene_inline_value", "Invalid or truncated inline property value");
+			if (key == kInitiallyVisibleKey)
+				state.initiallyHidden = !value.integer;
 			applyEntry(key, value, state.transform);
 			if (state.properties)
 				state.properties->entries[key] = Common::move(value);
@@ -534,9 +539,16 @@ bool readFields(const ByteBuffer &bytes, const SceneAgent *agent, InlineState &s
 	if (!readLayer(bytes, state, error))
 		return false;
 	const auto &seenKeys = state.keys;
-	if (Common::find(seenKeys.begin(), seenKeys.end(), kPositionKey) == seenKeys.end() ||
-	    Common::find(seenKeys.begin(), seenKeys.end(), kQuaternionKey) == seenKeys.end() ||
-	    Common::find(seenKeys.begin(), seenKeys.end(), kSymbolKey) == seenKeys.end())
+	const bool hasPosition = Common::find(seenKeys.begin(), seenKeys.end(), kPositionKey) != seenKeys.end();
+	const bool hasQuaternion = Common::find(seenKeys.begin(), seenKeys.end(), kQuaternionKey) != seenKeys.end();
+	const bool hasSymbol = Common::find(seenKeys.begin(), seenKeys.end(), kSymbolKey) != seenKeys.end();
+	if (!hasPosition && !hasQuaternion && !hasSymbol && state.initiallyHidden &&
+	    (!agent || !agent->attachmentJoint)) {
+		// Hidden scene helpers may carry only visibility/material overrides; give them a safe identity pose.
+		state.transform.quaternion.w = 1;
+		return true;
+	}
+	if (!hasPosition || !hasQuaternion || !hasSymbol)
 		return fail(error, "scene_inline_transform", "Missing observed inline transform property");
 
 	return true;
@@ -557,7 +569,7 @@ bool readTransform(const ByteBuffer &bytes, const SceneAgent *agent, SceneInline
 			return fail(error, "scene_inline_parent", "Invalid skeleton attachment");
 		// The transform carries the parent link. Keep the original symbol in the property set.
 		staged.symbol = parent;
-	} else if (hasParentName && staged.symbol != parent) {
+	} else if (hasParentName && staged.symbol != parent && !(agent && agent->hasMissingExternalParent())) {
 		return fail(error, "scene_inline_parent", "Inline parent name and symbol disagree");
 	}
 

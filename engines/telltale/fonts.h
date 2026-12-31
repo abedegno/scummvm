@@ -33,7 +33,7 @@ struct FontLine {
 };
 
 bool layoutText(const Common::String &text, const Common::Rect *glyphs, float widthUnits,
-                float kerning, Common::Array<FontLine> &lines);
+	                float kerning, Common::Array<FontLine> &lines, uint lineLimit = 128);
 
 struct FontDefinition {
 	uint lineHeight = 0;

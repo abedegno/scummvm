@@ -38,6 +38,8 @@
 namespace Telltale {
 using namespace Lua50;
 
+static const uint64 kGameSelectable = 0xaab30d105f8b30beULL;
+
 static bool normalizeChoreName(const Common::String &input, Common::String &name, Diagnostic &error) {
 	name = input;
 	if (name.empty() || name.size() > 255 || (name.contains('.') && !name.hasSuffixIgnoreCase(".chore"))) {
@@ -196,6 +198,7 @@ void ScriptScheduler::resetEnvironment() {
 	_nextMenuPlayback = _transitionPlayback = 0;
 	_animationRevision = 0;
 	_controllers.clear();
+	_terminalPoses.clear();
 	_sounds.clear();
 	_soundResources.clear();
 	_controllerRetainedBytes = 0;
@@ -953,14 +956,20 @@ int ScriptScheduler::propertyRemove(State *state) {
 	if (!scheduler.loadProperties(*object))
 		return luaL_error(state, "Could not load agent properties");
 	const uint64 key = Preferences::hash(lua_tostring(state, 2), lua_strlen(state, 2));
-	object->overrides.erase(key);
-	object->localizedKeys.erase(key);
-	auto original = object->propertyDefaults.entries.find(key);
-	if (original == object->propertyDefaults.entries.end())
-		object->properties.entries.erase(key);
-	else
-		object->properties.entries[key] = original->_value;
+	scheduler.removeAgentOverride(*object, key);
 	return 0;
+}
+
+void ScriptScheduler::removeAgentOverride(AgentObject &object, uint64 key) {
+	if (key == kGameSelectable)
+		object.selectable = -1;
+	object.overrides.erase(key);
+	object.localizedKeys.erase(key);
+	auto original = object.propertyDefaults.entries.find(key);
+	if (original == object.propertyDefaults.entries.end())
+		object.properties.entries.erase(key);
+	else
+		object.properties.entries[key] = original->_value;
 }
 
 int ScriptScheduler::propertyDontSaveInSaveGames(State *state) {
@@ -1321,6 +1330,12 @@ bool ScriptScheduler::applySceneRemovals(Diagnostic &error) {
 		}
 	}
 	if (!_sceneRemoveRequests.empty()) {
+		Common::Array<uint64> stalePoses;
+		for (const auto &pose : _terminalPoses)
+			if (pose._value.scene >= _scenes.size() || !_scenes[pose._value.scene].active)
+				stalePoses.push_back(pose._key);
+		for (uint64 key : stalePoses)
+			_terminalPoses.erase(key);
 		for (auto &controller : _controllers) {
 			if (controller.ownerScene >= 0 && !_scenes[controller.ownerScene].active)
 				controller.stopped = true;
@@ -2287,15 +2302,22 @@ int ScriptScheduler::agentGetScreenPos(State *state) {
 }
 
 int ScriptScheduler::agentSetWorldPosFromScreenPos(State *state) {
-	const bool byHandle = lua_gettop(state) == 2 && lua_istable(state, 1);
-	if (!lua_istable(state, 2) || (!byHandle && (lua_gettop(state) != 3 ||
-			lua_type(state, 3) != LUA_TNUMBER || lua_tonumber(state, 3) != 0)))
-		return luaL_error(state, "Expected a UI handle and position or an agent name, position and zero world z");
+	const int arguments = lua_gettop(state);
+	const bool handle = lua_istable(state, 1);
+	if (!lua_istable(state, 2) || (handle && arguments != 2 && arguments != 3) ||
+			(!handle && (arguments != 3 || lua_type(state, 3) != LUA_TNUMBER || lua_tonumber(state, 3) != 0)))
+		return luaL_error(state, "Expected a UI handle and position, optionally with finite world z, or an agent name, position and zero world z");
 	const SceneInlineVector screen = readPosition(state, "screen");
 	auto &scheduler = owner(state);
-	if (byHandle) {
+	if (handle) {
 		auto *object = scheduler.positionAgent(state, kLocalSpace);
-		if (!scheduler.placeAtNearPlane(*object, screen))
+		const bool fixedWorldZ = arguments == 3;
+		if (fixedWorldZ && lua_type(state, 3) != LUA_TNUMBER)
+			return luaL_error(state, "Expected finite world z");
+		const double worldZ = fixedWorldZ ? lua_tonumber(state, 3) : 0;
+		if (fixedWorldZ && !(worldZ >= -FLT_MAX && worldZ <= FLT_MAX))
+			return luaL_error(state, "Expected finite world z");
+		if (!scheduler.placeAtNearPlane(*object, screen, fixedWorldZ, worldZ))
 			return luaL_error(state, "Invalid UI near-plane projection");
 		return 0;
 	}
@@ -2520,19 +2542,21 @@ int ScriptScheduler::pathAgentSetSpeedScale(State *state) {
 bool ScriptScheduler::agentSelectable(const Common::String &name, bool authored) const {
 	uint scene, agent;
 	if (activeAgent(name.c_str(), name.size(), scene, agent)) {
-		const auto *object = existingAgent(scene, agent);
-		if (object && object->selectable >= 0)
-			return object->selectable != 0;
-		// Dialog actions can change Game Selectable long after the renderer
-		// built its mesh list, for example when boarding the second ship.
-		if (object && object->loaded) {
-			const auto &entries = object->properties.entries;
-			const auto value = entries.find(0xaab30d105f8b30beULL);
-			if (value != entries.end() && value->_value.type == PropertyValue::kBool)
-				return value->_value.integer != 0;
-		}
+		return agentSelectable(scene, agent, authored);
 	}
 	return authored;
+}
+
+bool ScriptScheduler::agentSelectable(uint scene, uint agent, bool authored) const {
+	if (scene >= _scenes.size() || !_scenes[scene].active || agent >= _scenes[scene].definition.agents.size())
+		return authored;
+	const auto *object = existingAgent(scene, agent);
+	if (object && object->loaded) {
+		const auto value = object->properties.entries.find(kGameSelectable);
+		if (value != object->properties.entries.end() && value->_value.type == PropertyValue::kBool)
+			return value->_value.integer != 0;
+	}
+	return object && object->selectable >= 0 ? object->selectable != 0 : authored;
 }
 
 int ScriptScheduler::agentSetSelectable(State *state) {
@@ -2540,12 +2564,25 @@ int ScriptScheduler::agentSetSelectable(State *state) {
 	if (lua_gettop(state) != 2 || lua_type(state, 2) != LUA_TBOOLEAN)
 		return luaL_error(state, "AgentSetSelectable expects an agent and a boolean");
 	AgentObject *object = scheduler.argumentAgent(state);
-	if (!object)
+	if (!object) {
+		if (lua_type(state, 1) == LUA_TSTRING) {
+			const size_t length = lua_strlen(state, 1);
+			if (length && length <= 255 &&
+			    Internal::isAsciiResourceName(Common::String(lua_tostring(state, 1), length)))
+				return 0;
+		}
 		return luaL_error(state, "Invalid active AgentSetSelectable agent");
+	}
 	const int8 value = lua_toboolean(state, 2) ? 1 : 0;
 	if (object->selectable != value) {
 		object->selectable = value;
 		++scheduler._animationRevision;
+	}
+	if (object->loaded) {
+		PropertyValue &selectable = object->properties.entries[kGameSelectable];
+		selectable.type = PropertyValue::kBool;
+		selectable.integer = value;
+		object->overrides[kGameSelectable] = true;
 	}
 	return 0;
 }
@@ -2684,8 +2721,6 @@ bool ScriptScheduler::loadProperties(AgentObject &object) {
 }
 
 bool ScriptScheduler::authoredProperties(const SceneAgent &agent, PropertySet &staged, Diagnostic &error) {
-	if (agent.propertyResources.empty())
-		return false;
 	for (const auto &filename : agent.propertyResources) {
 		auto *file = loadPropertyFile(filename, error);
 		if (!file)
@@ -2757,6 +2792,12 @@ bool ScriptScheduler::resolveProperties(AgentObject &object, Diagnostic &error) 
 	}
 	object.properties = Common::move(staged);
 	object.loaded = true;
+	if (object.selectable >= 0) {
+		PropertyValue &selectable = object.properties.entries[kGameSelectable];
+		selectable.type = PropertyValue::kBool;
+		selectable.integer = object.selectable;
+		object.overrides[kGameSelectable] = true;
+	}
 	return true;
 }
 
@@ -3439,7 +3480,8 @@ int ScriptScheduler::loadResource(State *state) {
 
 int ScriptScheduler::agentPropertyIndex(State *state) {
 	uint64 key;
-	return pushPropertyValue(state, agentProperty(state, key));
+	auto *value = agentProperty(state, key);
+	return pushPropertyValue(state, value);
 }
 
 int ScriptScheduler::pushPropertyValue(State *state, PropertyValue *value) {
@@ -3498,9 +3540,21 @@ int ScriptScheduler::pushPropertyValue(State *state, PropertyValue *value) {
 int ScriptScheduler::agentPropertyWrite(State *state) {
 	uint64 key;
 	auto *value = agentProperty(state, key);
+	if (lua_isnil(state, 3) && value && value->type == PropertyValue::kColor) {
+		auto *receiver = static_cast<AgentObject *>(lua_touserdata(state, lua_upvalueindex(2)));
+		if (lua_topointer(state, 1) == receiver->sceneProxy)
+			return luaL_error(state, "Cannot remove a scene color property through assignment");
+		owner(state).removeAgentOverride(*receiver, key);
+		return notifyProperty(state, receiver, key);
+	}
 	if (value && value->type == PropertyValue::kBool) {
 		if (lua_type(state, 3) != LUA_TBOOLEAN)
 			return luaL_error(state, "Invalid boolean agent property");
+		if (key == kGameSelectable) {
+			auto *object = static_cast<AgentObject *>(lua_touserdata(state, lua_upvalueindex(2)));
+			if (lua_topointer(state, 1) != object->sceneProxy)
+				object->selectable = lua_toboolean(state, 3) ? 1 : 0;
+		}
 		if (value->integer == lua_toboolean(state, 3))
 			return 0;
 		value->integer = lua_toboolean(state, 3);
@@ -3564,6 +3618,13 @@ int ScriptScheduler::agentPropertyWrite(State *state) {
 				return luaL_error(state, "Expected a loaded chore");
 			return changed ? notifyAgentProperty(state, key) : 0;
 		}
+		if (lua_type(state, 3) == LUA_TSTRING && lua_strlen(state, 3) == 0) {
+			if (value->string.empty() && value->secondary.empty())
+				return 0;
+			value->string.clear();
+			value->secondary.clear();
+			return notifyAgentProperty(state, key);
+		}
 		if (lua_type(state, 3) == LUA_TSTRING && (key == 0x1a23907d9f49150bULL ||
 		    key == Preferences::hash("Walk Animation - Eyes", 21))) {
 			bool valid = false;
@@ -3614,7 +3675,8 @@ int ScriptScheduler::agentPropertyWrite(State *state) {
 		// entry. Use the same formatting as subsequent Lua concatenation.
 		if (lua_type(state, 3) == LUA_TNUMBER)
 			lua_tostring(state, 3);
-		if (lua_type(state, 3) != LUA_TSTRING || lua_strlen(state, 3) > 4096)
+		const size_t maxLength = key == Preferences::hash("Text String", 11) ? 64 * 1024 : 4096;
+		if (lua_type(state, 3) != LUA_TSTRING || lua_strlen(state, 3) > maxLength)
 			return luaL_error(state, "Invalid string agent property");
 		if (value->string == Common::String(lua_tostring(state, 3), lua_strlen(state, 3)))
 			return 0;

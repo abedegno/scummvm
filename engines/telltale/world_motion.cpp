@@ -208,7 +208,7 @@ bool WorldMotion::holdIdlePose(const CinematicResource &resource, float time, fl
 }
 
 bool WorldMotion::add(uint agent, const Cinematic &clip, uint target, float time, float contribution,
-                      int32 priority, uint depth, Diagnostic &error) {
+                      int32 priority, uint depth, Diagnostic &error, bool terminalPoseOnly) {
 	auto &state = _agents[agent];
 	if (depth > 6 || target >= clip.targets().size())
 		return fail(error, state.name, "Invalid nested timeline");
@@ -220,7 +220,7 @@ bool WorldMotion::add(uint agent, const Cinematic &clip, uint target, float time
 	const auto &binding = clip.targets()[target];
 	// Authored exchanges use "nothing" to keep an actor in scene-root space
 	// while its choreography temporarily detaches it from its scene parent.
-	if (!binding.parent.empty() && !binding.parent.equalsIgnoreCase("nothing") &&
+	if (!terminalPoseOnly && !binding.parent.empty() && !binding.parent.equalsIgnoreCase("nothing") &&
 	    (state.parent < 0 || priority >= state.parentPriority)) {
 		uint parent = findAgent(binding.parent);
 		// Reused actions can name the mesh root as the parent even
@@ -246,6 +246,8 @@ bool WorldMotion::add(uint agent, const Cinematic &clip, uint target, float time
 			? Preferences::hash(binding.joint.c_str(), binding.joint.size()) : 0;
 	}
 	for (uint index : binding.resources) {
+		if (terminalPoseOnly && !clip.terminalAnimation(index))
+			continue;
 		if (++_work > 16384)
 			return fail(error, state.name, "Motion sample limit exceeded");
 		const auto &resource = clip.resources()[index];
@@ -254,21 +256,28 @@ bool WorldMotion::add(uint agent, const Cinematic &clip, uint target, float time
 		if (!lookAt && !blocking && resource.type != CinematicResource::kAnimation && resource.type != CinematicResource::kChore)
 			continue;
 		float seconds = 0;
+		float sampleTime = time;
+		if (terminalPoseOnly && !clip.terminalPoseTime(index, sampleTime))
+			continue;
 		if (lookAt) {
-			if (!state.bound || !clip.activeInterval(index, time))
+			if (!state.bound || !clip.activeInterval(index, sampleTime))
 				continue;
-		} else if (!blocking && !clip.localTime(index, time, seconds)) {
-			if (depth || priority != kIdlePriority || !state.bound || !holdIdlePose(resource, time, clip.duration()))
+		} else if (!blocking && !clip.localTime(index, sampleTime, seconds)) {
+			const bool holdIdle = !depth && priority == kIdlePriority && state.bound &&
+			                      holdIdlePose(resource, sampleTime, clip.duration());
+			const bool holdController = priority != kIdlePriority && time >= clip.duration() &&
+			                            (clip.heldAnimation() == &resource || clip.terminalAnimation(index));
+			if (!holdIdle && !holdController)
 				continue;
 			const auto &span = resource.intervals.front();
 			MenuValue value;
-			if (!clip.sampleResource(index, CinematicChannel::kTime, time < span.start ? span.start : span.end, value))
+			if (!clip.sampleResource(index, CinematicChannel::kTime, sampleTime < span.start ? span.start : span.end, value))
 				continue;
 			seconds = value.components[0] * resource.duration;
 		}
 		MenuValue strength;
 		float amount = contribution;
-		if (clip.sampleResource(index, kContribution, time, strength))
+		if (clip.sampleResource(index, kContribution, sampleTime, strength))
 			amount *= CLIP(strength.components[0], 0.0f, 1.0f);
 		if (amount <= 0)
 			continue;
@@ -306,7 +315,7 @@ bool WorldMotion::add(uint agent, const Cinematic &clip, uint target, float time
 			for (uint i = 0; i < child->targets().size(); ++i) {
 				const auto &name = child->targets()[i].name;
 				if ((name.equalsIgnoreCase(binding.name) || name.equalsIgnoreCase("default")) &&
-					    !add(agent, *child, i, seconds, amount, rank, depth + 1, error))
+				!add(agent, *child, i, seconds, amount, rank, depth + 1, error, terminalPoseOnly))
 					return false;
 			}
 			continue;
@@ -382,9 +391,13 @@ bool WorldMotion::idle(uint agent, const PropertySet &props, uint64 key, float t
 
 bool WorldMotion::idleClip(uint agent, const Common::String &file, float time, int priority, Diagnostic &error,
                            const IdleClock &clock) {
+	if (_missingLayers.contains(file))
+		return true;
 	auto &state = _agents[agent];
 	if (file.hasSuffixIgnoreCase(".anm")) {
 		auto *data = animation(file, error);
+		if (!data && missingLayer(error))
+			return true;
 		if (!data)
 			return false;
 		if (data->source.empty())
@@ -398,6 +411,8 @@ bool WorldMotion::idleClip(uint agent, const Common::String &file, float time, i
 		layer.time = loopTime(clock.elapsed(time, duration), duration);
 	} else if (!file.empty()) {
 		auto *clip = timeline(file, error);
+		if (!clip && missingLayer(error))
+			return true;
 		if (!clip)
 			return false;
 		const float t = loopTime(clock.elapsed(time, clip->duration()), clip->duration());
@@ -577,10 +592,10 @@ bool WorldMotion::sample(const ScriptScheduler &scheduler, Diagnostic &error) {
 		if (motion.agent >= _agents.size())
 			return fail(error, "", "Unknown actor in motion");
 		if (motion.timeline) {
-			if (!acting(motion.agent, *motion.timeline, motion.target, motion.time, error))
+			if (!motion.terminalPoseOnly && !acting(motion.agent, *motion.timeline, motion.target, motion.time, error))
 				return false;
 			if (!add(motion.agent, *motion.timeline, motion.target, motion.time,
-			         motion.contribution, motion.priority, 0, error))
+			         motion.contribution, motion.priority, 0, error, motion.terminalPoseOnly))
 				return false;
 		} else if (motion.animation) {
 			auto &layers = _agents[motion.agent].layers;

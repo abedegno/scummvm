@@ -35,7 +35,7 @@ class TelltaleDialogGraphTestSuite : public CxxTest::TestSuite {
 	enum Variant {
 		kNormal, kConditional, kDuplicate, kRandom, kMultiple, kNoChore, kShortHeader,
 		kWithChild, kNoteOnly, kJoined, kManyChildren, kClearEyes, kDisplayText, kNoteTrack, kBadMode,
-		kExtraTypes, kSwappedHandles, kExchangeScript, kChatter, kStringCondition
+		kExtraTypes, kSwappedHandles, kExchangeScript, kChatter, kStringCondition, kOneShot
 	};
 
 	struct Fixture {
@@ -227,7 +227,7 @@ class TelltaleDialogGraphTestSuite : public CxxTest::TestSuite {
 			}
 			string(label);
 			word(variant == kDisplayText && first ? 123 : 0xffffffff);
-			word(first ? (variant == kRandom || variant == kChatter ? 3 : 1) : 0);
+			word(first ? (variant == kRandom || variant == kChatter ? 3 : variant == kOneShot ? 2 : 1) : 0);
 			if (first)
 				script = bytes.size();
 			string(first ? "Start()" : "");
@@ -650,6 +650,19 @@ public:
 		TS_ASSERT_EQUALS(plan.exchangeId, 9u);
 		TS_ASSERT(graph.select("Leaf", logic, 1, 37, plan, error));
 		TS_ASSERT_EQUALS(plan.exchangeId, 8u);
+	}
+
+	void testConsumedOneShotIsUnavailableWhenHistoryIsProvided() {
+		DialogGraph graph;
+		Diagnostic error;
+		Telltale::PropertySet logic;
+		DialogPlan plan;
+		TS_ASSERT(graph.parse(Fixture(kOneShot).bytes, "sample.dlg", error));
+		TS_ASSERT(graph.select("Leaf", logic, 0, 0, plan, error));
+		const uint32 consumed = plan.exchangeId;
+		TS_ASSERT(consumed != 0);
+		TS_ASSERT(!graph.select("Leaf", logic, 0, consumed, plan, error));
+		TS_ASSERT_EQUALS(error.code, "dialog_unavailable");
 	}
 
 	void testExchangeCanHaveItsOwnScriptOrLeavePlaybackToItsItem() {

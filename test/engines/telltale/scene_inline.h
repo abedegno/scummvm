@@ -941,6 +941,59 @@ public:
 		reject(bytes, "scene_inline_transform");
 	}
 
+	void test_accepts_only_explicitly_hidden_transformless_agents() {
+		Bytes hidden;
+		word(hidden, 1);
+		group(hidden, 0x9004c5587575d6c0ULL, 1);
+		hash(hidden, 0x2aa2de83fb51649cULL);
+		hidden.push_back('0');
+		Transform transform;
+		Diagnostic error;
+		TS_ASSERT(Reader::parse(hidden, transform, error));
+		TS_ASSERT(error.code.empty());
+		TS_ASSERT_EQUALS(transform.quaternion.w, 1.0f);
+		SceneAgent hiddenAgent;
+		hiddenAgent.inlineBytes = hidden;
+		PropertySet properties;
+		TS_ASSERT(Reader::overrides(hiddenAgent, properties, error));
+		const auto initiallyVisible = properties.entries.find(0x2aa2de83fb51649cULL);
+		TS_ASSERT(initiallyVisible != properties.entries.end());
+		if (initiallyVisible != properties.entries.end()) {
+			TS_ASSERT_EQUALS(initiallyVisible->_value.type, PropertyValue::kBool);
+			TS_ASSERT_EQUALS(initiallyVisible->_value.integer, 0);
+		}
+
+		Bytes visible = hidden;
+		visible.back() = '1';
+		reject(visible, "scene_inline_transform");
+
+		Bytes partial = hidden;
+		partial.clear();
+		word(partial, 2);
+		group(partial, 0x9004c5587575d6c0ULL, 1);
+		hash(partial, 0x2aa2de83fb51649cULL);
+		partial.push_back('0');
+		group(partial, 0x394c43af4ff52c94ULL, 1);
+		hash(partial, 0xa1fb3b4404d8c439ULL);
+		word(partial, 0);
+		word(partial, 0);
+		word(partial, 0);
+		reject(partial, "scene_inline_transform");
+
+		Bytes unqualified;
+		word(unqualified, 1);
+		group(unqualified, 0x9004c5587575d6c0ULL, 1);
+		hash(unqualified, 0xabcdef0123456789ULL);
+		unqualified.push_back('0');
+		reject(unqualified, "scene_inline_transform");
+
+		SceneAgent attached;
+		attached.inlineBytes = hidden;
+		attached.attachmentJoint = 1;
+		TS_ASSERT(!Reader::parse(attached, transform, error));
+		TS_ASSERT_EQUALS(error.code, "scene_inline_transform");
+	}
+
 	void test_rejects_duplicate_keys_across_types() {
 		Bytes bytes = fixture();
 		WRITE_LE_UINT64(bytes.data() + 43, 1); // First bool repeats the String key.

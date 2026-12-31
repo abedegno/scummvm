@@ -244,13 +244,16 @@ bool WorldGL::batch(const RGBAImage &image, const WorldPaint &paint, const Commo
 }
 
 void WorldGL::draw(Pass pass) {
-	const bool picking = pass == kPick;
+	const bool picking = pass == kPick || pass == kBoxPick;
+	const bool boxPicking = pass == kBoxPick;
 	// Replay the marked batches against the finished scene depth.
 	glClear(pass == kGlow ? GL_COLOR_BUFFER_BIT : GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	for (const auto &item : _batches) {
 		const auto &paint = item.paint;
 		// Transparent decoration never erases a selectable surface behind it.
-		if ((!picking && paint.pickOnly) || (picking && !paint.actor && !paint.writeDepth) ||
+		if ((!picking && paint.pickOnly) ||
+		    (pass == kPick && ((_separateBoxPick && paint.pickOnly) || (!paint.actor && !paint.writeDepth && !paint.pickOnly))) ||
+		    (boxPicking && !paint.pickOnly && !paint.writeDepth) ||
 		    (pass == kGlow && !paint.glow))
 			continue;
 		if (paint.cullBack)
@@ -258,10 +261,13 @@ void WorldGL::draw(Pass pass) {
 		else
 			glDisable(GL_CULL_FACE);
 		glDepthFunc(paint.testDepth ? GL_LEQUAL : GL_ALWAYS);
-		glDepthMask(pass != kGlow && paint.writeDepth ? GL_TRUE : GL_FALSE);
+		const bool writeDepth = pass != kGlow && paint.writeDepth &&
+		                        (!boxPicking || paint.pickOnly || paint.writePickDepth);
+		glDepthMask(writeDepth ? GL_TRUE : GL_FALSE);
 		if (picking) {
 			glDisable(GL_BLEND);
-			_scene.setUniform("hit", Math::Vector2d((paint.actor & 255) / 255.f, (paint.actor >> 8) / 255.f));
+			const uint actor = boxPicking && !paint.pickOnly ? 0 : paint.actor;
+			_scene.setUniform("hit", Math::Vector2d((actor & 255) / 255.f, (actor >> 8) / 255.f));
 		} else {
 			glEnable(GL_BLEND);
 			glBlendFuncSeparate(paint.blend == WorldPaint::kMultiply ? GL_DST_COLOR : GL_SRC_ALPHA,
@@ -305,8 +311,21 @@ bool WorldGL::finish() {
 	_scene.setUniform("projection", Math::Vector4d(-2 * _focal / w, -2 * _focal / h, 1.f / w, 1.f / h));
 	_scene.setUniform1f("nearPlane", _near);
 	_hits.resize(w * h * 4);
+	_separateBoxPick = false;
+	for (const auto &item : _batches)
+		if (!item.paint.pickOnly && !item.paint.writePickDepth) {
+			_separateBoxPick = true;
+			break;
+		}
 	draw(kPick);
 	glReadPixels(_viewport.left, _viewport.top, w, h, GL_RGBA, GL_UNSIGNED_BYTE, _hits.data());
+	if (_separateBoxPick) {
+		_boxHits.resize(w * h * 4);
+		draw(kBoxPick);
+		glReadPixels(_viewport.left, _viewport.top, w, h, GL_RGBA, GL_UNSIGNED_BYTE, _boxHits.data());
+	} else {
+		_boxHits.resize(0);
+	}
 	draw(kScene);
 	glReadPixels(0, 0, kScreenWidth, kScreenHeight, GL_RGBA, GL_UNSIGNED_BYTE, _frame->getPixels());
 	if (_hasGlow) {
@@ -330,6 +349,11 @@ uint32 WorldGL::pick(int x, int y) const {
 	if (_frame || _hits.empty() || !_viewport.contains(x, y))
 		return 0;
 	const uint index = ((y - _viewport.top) * _viewport.width() + x - _viewport.left) * 4;
+	if (!_boxHits.empty()) {
+		const uint32 box = _boxHits[index] + (_boxHits[index + 1] << 8);
+		if (box)
+			return box;
+	}
 	return _hits[index] + (_hits[index + 1] << 8);
 }
 

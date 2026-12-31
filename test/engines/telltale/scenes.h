@@ -302,6 +302,52 @@ public:
 			TS_ASSERT_EQUALS(error.code, "scene_inline_parent");
 		}
 	}
+	void test_orphaned_light_parent_is_unbound_but_other_parent_errors_stay_strict() {
+		{
+			Graph g;
+			const ByteBuffer fields = jointFields("rig", false, 17);
+			g.add("ship.scene", {}, {{"beardLight", "light.prop", 0}}, 0, &fields);
+			Diagnostic error;
+			SceneDefinition scene;
+			TS_ASSERT(g.finish(error));
+			TS_ASSERT(SceneReader::loadResolved(g, "ship", scene, error));
+			TS_ASSERT_EQUALS(scene.agents.size(), 1u);
+			TS_ASSERT(scene.agents[0].hasMissingExternalParent());
+			Telltale::SceneInlineTransform transform;
+			TS_ASSERT(Telltale::SceneInlineReader::parse(scene.agents[0], transform, error));
+			TS_ASSERT_EQUALS(transform.parentName, "rig");
+			TS_ASSERT_EQUALS(transform.symbol, 17u);
+		}
+		{
+			Graph g;
+			const ByteBuffer parent = jointFields(nullptr, true);
+			const ByteBuffer child = jointFields("carrier", false, 18);
+			g.add("base.scene", {}, {{"carrier", nullptr, 0}}, 0, &parent);
+			g.add("ship.scene", {"base.scene"}, {{"beardLight", "light.prop", 0}}, 0, &child);
+			g.member("rig.skl", oneJointSkeleton());
+			Diagnostic error;
+			SceneDefinition scene;
+			TS_ASSERT(g.finish(error));
+			TS_ASSERT(SceneReader::loadResolved(g, "ship", scene, error));
+			TS_ASSERT(!scene.agents[0].hasMissingExternalParent());
+			Telltale::SceneInlineTransform transform;
+			TS_ASSERT(!Telltale::SceneInlineReader::parse(scene.agents[0], transform, error));
+			TS_ASSERT_EQUALS(error.code, "scene_inline_parent");
+		}
+		{
+			Graph g;
+			const ByteBuffer fields = jointFields("rig", false, 17);
+			g.add("ship.scene", {}, {{"actor", "rig.prop", 0}}, 0, &fields);
+			Diagnostic error;
+			SceneDefinition scene;
+			TS_ASSERT(g.finish(error));
+			TS_ASSERT(SceneReader::loadResolved(g, "ship", scene, error));
+			TS_ASSERT(!scene.agents[0].hasMissingExternalParent());
+			Telltale::SceneInlineTransform transform;
+			TS_ASSERT(!Telltale::SceneInlineReader::parse(scene.agents[0], transform, error));
+			TS_ASSERT_EQUALS(error.code, "scene_inline_parent");
+		}
+	}
 	void test_resolved_agent_overlays_by_key_and_keeps_distinct_sources_in_priority_order() {
 		Graph g;
 		const ByteBuffer base = cameraFields(0x3f800000, true);

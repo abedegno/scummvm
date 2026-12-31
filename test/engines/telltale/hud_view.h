@@ -32,6 +32,9 @@
 namespace Telltale {
 
 struct HudViewTestAccess {
+	static float lineSpacing(float leading, bool externallyPinned) {
+		return HudView::lineSpacing(leading, externallyPinned);
+	}
 	static void collapseLabel(ScriptScheduler &scheduler) {
 		uint scene, agent;
 		if (!scheduler.activeAgent("label", 5, scene, agent))
@@ -271,13 +274,16 @@ class TelltaleHudViewTestSuite : public CxxTest::TestSuite {
 			return mount("test", TelltaleFixtures::open(archive, error), error) && scheduler.initialize(error, this);
 		}
 
-		bool setup(Scheduler &scheduler, Diagnostic &error, uint32 fov = 0x42700000, bool malformed = false, bool joystick = false, bool examine = false, bool modal = false) {
+		bool setup(Scheduler &scheduler, Diagnostic &error, uint32 fov = 0x42700000, bool malformed = false,
+		           bool joystick = false, bool examine = false, bool modal = false,
+		           const char *sceneFilename = nullptr) {
 			using namespace TelltaleFixtures;
 			Bytes scene((const byte *)"ERTM", 4);
 			word(scene, 6);
 			scene.resize(scene.size() + 72, 1);
 			scene.push_back('0');
-			const char *filename = modal ? "ui_dialogbox.scene" : examine ? "ui_examine.scene" : joystick ? "ui_joymouse.scene" : "ui_main.scene";
+			const char *filename = sceneFilename ? sceneFilename : modal ? "ui_dialogbox.scene" :
+			                       examine ? "ui_examine.scene" : joystick ? "ui_joymouse.scene" : "ui_main.scene";
 			text(scene, filename);
 			word(scene, 0);
 			scene.resize(scene.size() + 17, 0);
@@ -536,6 +542,33 @@ public:
 		TS_ASSERT(run(scheduler, "AgentHide(AgentFind('label'), true)"));
 		TS_ASSERT(view.draw(scheduler, frame.surface, error));
 		TS_ASSERT_EQUALS(frame.red(514, 384), 64);
+	}
+
+	void test_externalPinnedTextKeepsAFullLineForScrollingCredits() {
+		TS_ASSERT_DELTA(Telltale::HudViewTestAccess::lineSpacing(.5f, true), 1, .0001f);
+		TS_ASSERT_DELTA(Telltale::HudViewTestAccess::lineSpacing(1.25f, true), 1.25f, .0001f);
+		TS_ASSERT_DELTA(Telltale::HudViewTestAccess::lineSpacing(.5f, false), .5f, .0001f);
+	}
+
+	void test_credit_scenes_render_without_a_world_camera_stack() {
+		for (const char *sceneName : {"ui_credits", "ui_creditsText"}) {
+			Store store;
+			Scheduler scheduler;
+			View view;
+			Diagnostic error;
+			Frame frame;
+			const Common::String filename = Common::String(sceneName) + ".scene";
+			TS_ASSERT(store.setup(scheduler, error, 0x42700000, false, false, false, false, filename.c_str()));
+			TS_ASSERT(run(scheduler, Common::String::format("SceneAdd('%s')", sceneName).c_str()));
+			TS_ASSERT(scheduler.activateScene(sceneName, error));
+			TS_ASSERT(!scheduler.scenes()[0].world);
+			TS_ASSERT(view.hasVisibleScene(scheduler));
+			TS_ASSERT(view.load(store, scheduler, error));
+			TS_ASSERT(view.drawTitles(scheduler, frame.surface, error));
+			TS_ASSERT_EQUALS(frame.red(514, 384), 64);
+			TS_ASSERT(view.drawOverlay(scheduler, frame.surface, error));
+			TS_ASSERT_EQUALS(frame.red(514, 384), 255);
+		}
 	}
 
 	void test_collapsed_label_leaves_the_button_clickable() {

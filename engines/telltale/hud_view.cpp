@@ -78,7 +78,8 @@ bool hudScene(const ScriptScheduler::SceneRegistration &scene) {
 	                        scene.name == "ui_subtitle" || scene.name == "ui_titlecards" ||
 	                        scene.name == "ui_joymouse" || scene.name == "fx_overlay" ||
 	                        scene.name == "ui_examine" || scene.name == "ui_dialog" ||
-	                        scene.name == "ui_chapterscreen" || scene.name.equalsIgnoreCase("ui_dialogbox"));
+	                        scene.name == "ui_chapterscreen" || scene.name == "ui_credits" ||
+	                        scene.name == "ui_creditsText" || scene.name.equalsIgnoreCase("ui_dialogbox"));
 }
 
 } // End of anonymous namespace
@@ -96,6 +97,13 @@ bool HudView::load(const ResourceStore &store, const ScriptScheduler &scheduler,
 		return false;
 	*this = Common::move(staged);
 	return true;
+}
+
+bool HudView::hasVisibleScene(const ScriptScheduler &scheduler, const Common::String &name) const {
+	for (const auto &scene : scheduler.scenes())
+		if (hudScene(scene) && !scene.hidden && (name.empty() || scene.name.equalsIgnoreCase(name)))
+			return true;
+	return false;
 }
 
 bool HudView::refresh(const ScriptScheduler &scheduler, Diagnostic &error) {
@@ -517,7 +525,7 @@ UITint color(const PropertyValue &v) {
 } // End of anonymous namespace
 
 bool HudView::drawText(const ScriptScheduler &scheduler, Graphics::Surface &frame, const Scene &scene, uint agent,
-                       const Math::Vector3d &position, float focal, Diagnostic &error) {
+                       const Math::Vector3d &position, float focal, bool externalParent, Diagnostic &error) {
 	using Value = PropertyValue;
 	if (position.z() < kNear)
 		return true;
@@ -567,7 +575,7 @@ bool HudView::drawText(const ScriptScheduler &scheduler, Graphics::Surface &fram
 	const int32 vertical = integer(props, "Text Alignment Vertical", Value::kTextAlignment);
 	const int32 maxLines = integer(props, "Text Max Lines To Display", Value::kInt);
 	if (!font || !resolution || resolution->components[0] < 320 || resolution->components[0] > 8192 ||
-	    resolution->components[1] < 180 || resolution->components[1] > 8192 || text.size() > 4096 ||
+	    resolution->components[1] < 180 || resolution->components[1] > 8192 || text.size() > 64 * 1024 ||
 	    width < 0 || width > 256 || maxLines < 0 || maxLines > 128 ||
 	    !(scale > 0 && scale <= 20 && kerning > 0 && kerning < 10 && leading > 0 && leading < 10) ||
 	    fabs(shadowHeight) > 100 || (horizontal != 1 && horizontal != 2 && horizontal != 4) ||
@@ -577,7 +585,7 @@ bool HudView::drawText(const ScriptScheduler &scheduler, Graphics::Surface &fram
 	if (!typeface)
 		return false;
 	Common::Array<FontLine> lines;
-	if (!layoutText(text, typeface->glyphs, width, kerning, lines))
+	if (!layoutText(text, typeface->glyphs, width, kerning, lines, 1024))
 		return fail(error, name, "Missing glyph or excessive display text");
 	const uint size = maxLines ? (uint)maxLines : lines.size();
 	const uint pages = (lines.size() + size - 1) / size;
@@ -586,6 +594,7 @@ bool HudView::drawText(const ScriptScheduler &scheduler, Graphics::Surface &fram
 		return true;
 	const uint start = page * size;
 	const uint count = MIN(size, lines.size() - start);
+	const float lineLeading = lineSpacing(leading, externalParent);
 	const float pixel = scale * kScreenWidth / resolution->components[0];
 	SceneInlineVector stretch;
 	stretch.x = stretch.y = stretch.z = 1;
@@ -597,7 +606,7 @@ bool HudView::drawText(const ScriptScheduler &scheduler, Graphics::Surface &fram
 		return true;
 	const float advance = pixel * kerning * stretch.x;
 	const float height = typeface->height * pixel * stretch.y;
-	const float total = height * (1 + (count - 1) * leading);
+	const float total = height * (1 + (count - 1) * lineLeading);
 	const float x = (kScreenWidth + 1) * .5f - focal * position.x() / position.z();
 	float y = (kScreenHeight + 1) * .5f - focal * position.y() / position.z();
 	y -= vertical == 8 ? 0 : vertical == 32 ? total : total * .5f;
@@ -635,7 +644,7 @@ bool HudView::drawText(const ScriptScheduler &scheduler, Graphics::Surface &fram
 				const auto &glyph = typeface->glyphs[(byte)text[j]];
 				if (text[j] != ' ') {
 					const float gx = left + pen * advance + offset;
-					const float gy = y + i * height * leading + offset;
+					const float gy = y + i * height * lineLeading + offset;
 					const float widthPixels = glyph.width() * advance;
 					drawGlyph(frame, typeface->image, glyph, gx, gy, widthPixels, height, ink);
 					if (!shadow && name == "ui_subtitle" && gx + widthPixels > 0 && gx < kScreenWidth &&
@@ -647,6 +656,10 @@ bool HudView::drawText(const ScriptScheduler &scheduler, Graphics::Surface &fram
 		}
 	}
 	return true;
+}
+
+float HudView::lineSpacing(float leading, bool externallyPinned) {
+	return externallyPinned ? MAX(1.0f, leading) : leading;
 }
 
 bool HudView::drawScene(const ScriptScheduler &scheduler, Graphics::Surface &frame, const Scene &scene,
@@ -679,20 +692,28 @@ bool HudView::drawScene(const ScriptScheduler &scheduler, Graphics::Surface &fra
 		if (scheduler.isAgentHidden(scene.index, i))
 			continue;
 		AgentPose pose;
+		bool externalParent = false;
 		if (!scheduler.worldPose(scene.index, i, pose, error)) {
-			// An overlay can include effects attached to a different UI
-			// scene. They have no local pose until their parent is present.
-			if (error.code == "agent_pose.external_parent") {
+			if (error.code != "agent_pose.external_parent")
+				return false;
+			if (!layer.text) {
+				// An overlay can include effects attached to a different UI
+				// scene. They have no local pose until their parent is present.
 				error.clear();
 				continue;
 			}
-			return false;
+			// Some screen text is parented to an external pin that is not part
+			// of the local overlay. Keep the authored local chain and use its
+			// accumulated pose as the screen-space anchor.
+			if (!scheduler.hudTextPose(scene.index, i, pose, error))
+				return false;
+			externalParent = true;
 		}
 		pose.position -= camera.position;
 		camera.rotation.transform(pose.position);
 		pose.rotation = camera.rotation * pose.rotation;
 		if (layer.text) {
-			if (!drawText(scheduler, frame, scene, i, pose.position, focal, error))
+			if (!drawText(scheduler, frame, scene, i, pose.position, focal, externalParent, error))
 				return false;
 			continue;
 		}

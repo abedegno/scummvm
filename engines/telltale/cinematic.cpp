@@ -2144,6 +2144,30 @@ bool Cinematic::sample(const Common::String &target, uint64 key, float seconds, 
 	return false;
 }
 
+bool Cinematic::constantTargetChannel(const Common::String &target, uint64 key, MenuValue::Type type, MenuValue &out) const {
+	const CinematicTarget *actor = findTarget(target);
+	if (!actor)
+		return false;
+	uint matches = 0;
+	for (uint index : actor->resources) {
+		if (index >= _resources.size())
+			return false;
+		for (const auto &channel : _resources[index].channels) {
+			if (channel.property != key || channel.keys.empty())
+				continue;
+			if (++matches != 1 || channel.keys.front().value.type != type)
+				return false;
+			out = channel.keys.front().value;
+			for (const auto &entry : channel.keys) {
+				if (entry.value.type != type || memcmp(entry.value.components, out.components, sizeof(out.components)) != 0 ||
+				    entry.value.string != out.string || entry.value.boolean != out.boolean || entry.value.integer != out.integer)
+					return false;
+			}
+		}
+	}
+	return matches == 1;
+}
+
 bool Cinematic::activeCamera(float seconds, Common::String &name) const {
 	MenuValue value;
 	if (_cameraResource < 0 || !sampleResource(_cameraResource, kActiveCamera, seconds, value) || !value.string.contains(':'))
@@ -2182,6 +2206,122 @@ bool Cinematic::localTime(uint index, float seconds, float &out) const {
 		return false;
 	out = value.components[0] * _resources[index].duration;
 	return true;
+}
+
+const CinematicResource *Cinematic::heldAnimation() const {
+	if (_targets.size() != 1 || !_targets.front().name.equalsIgnoreCase("default") ||
+	    _targets.front().resources.empty())
+		return nullptr;
+	const CinematicResource *animation = nullptr;
+	for (uint index : _targets.front().resources) {
+		const auto &resource = _resources[index];
+		if (resource.type == CinematicResource::kSound)
+			continue;
+		if (resource.type != CinematicResource::kAnimation || animation)
+			return nullptr;
+		animation = &resource;
+	}
+	if (!animation)
+		return nullptr;
+	const auto &resource = *animation;
+	if (!resource.weights.empty() ||
+	    resource.intervals.size() != 1 || resource.duration <= _duration + .001f)
+		return nullptr;
+	const auto &span = resource.intervals.front();
+	if (span.looping || fabsf(span.start) > .0001f || fabsf(span.end - _duration) > .0001f)
+		return nullptr;
+	bool hasTime = false;
+	for (const auto &channel : resource.channels) {
+		if (channel.property == kTime && !channel.keys.empty())
+			hasTime = true;
+		if (channel.property != kContribution)
+			continue;
+		if (channel.keys.empty())
+			return nullptr;
+		for (const auto &key : channel.keys)
+			if (key.value.components[0] != 1)
+				return nullptr;
+	}
+	return hasTime ? animation : nullptr;
+}
+
+bool Cinematic::terminalAnimation(uint index) const {
+	if (index >= _resources.size())
+		return false;
+	const auto &resource = _resources[index];
+	if (resource.type != CinematicResource::kAnimation || !resource.weights.empty() ||
+	    resource.duration > _duration + .001f || resource.intervals.size() != 1)
+		return false;
+	const auto &span = resource.intervals.front();
+	if (span.looping || span.start < -.0001f || fabsf(span.end - _duration) > .0001f)
+		return false;
+	bool hasTime = false;
+	uint contributionChannels = 0;
+	for (const auto &channel : resource.channels) {
+		if (channel.property == kTime && !channel.keys.empty())
+			hasTime = true;
+		if (channel.property != kContribution)
+			continue;
+		if (++contributionChannels != 1 || channel.keys.size() < 3 ||
+		    fabsf(channel.keys.front().time - span.start) > .0001f ||
+		    fabsf(channel.keys.back().time - span.end) > .0001f ||
+		    channel.keys.front().value.components[0] != 0 ||
+		    channel.keys.back().value.components[0] != 0)
+			return false;
+		for (uint i = 1; i + 1 < channel.keys.size(); ++i)
+			if (channel.keys[i].value.components[0] != 1)
+				return false;
+	}
+	return hasTime;
+}
+
+bool Cinematic::terminalPoseTime(uint index, float &seconds) const {
+	if (!terminalAnimation(index))
+		return false;
+	const auto &resource = _resources[index];
+	seconds = resource.intervals.front().end;
+	for (const auto &channel : resource.channels) {
+		if (channel.property == kContribution && channel.keys.size() >= 3)
+			seconds = channel.keys[channel.keys.size() - 2].time;
+	}
+	return true;
+}
+
+bool Cinematic::targetHasPose(uint target) const {
+	if (target >= _targets.size())
+		return false;
+	for (uint index : _targets[target].resources) {
+		if (index >= _resources.size())
+			continue;
+		if (_resources[index].type == CinematicResource::kAnimation ||
+		    _resources[index].type == CinematicResource::kChore)
+			return true;
+	}
+	return false;
+}
+
+Cinematic Cinematic::terminalPoseSnapshot(uint target) const {
+	Cinematic snapshot;
+	if (target >= _targets.size())
+		return snapshot;
+	snapshot._scene = _scene;
+	snapshot._duration = _duration;
+	snapshot._renderDelay = _renderDelay;
+	snapshot._targets.resize(1);
+	Common::Array<uint32> remap;
+	remap.resize(_resources.size(), 0xffffffff);
+	snapshot._targets[0] = _targets[target];
+	snapshot._targets[0].resources.clear();
+	for (uint index : _targets[target].resources) {
+		if (!terminalAnimation(index))
+			continue;
+		if (remap[index] == 0xffffffff) {
+			remap[index] = snapshot._resources.size();
+			snapshot._resources.push_back(_resources[index]);
+		}
+		snapshot._targets[0].resources.push_back(remap[index]);
+	}
+	return snapshot;
 }
 
 } // End of namespace Telltale

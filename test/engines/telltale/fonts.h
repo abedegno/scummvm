@@ -80,6 +80,21 @@ public:
 		TS_ASSERT_EQUALS(image.pixels[3], 255);
 	}
 
+	void test_layout_line_limit_can_be_raised_for_long_hud_text() {
+		Telltale::FontDefinition font;
+		Telltale::Diagnostic error;
+		TS_ASSERT(Telltale::FontReader::parse(TelltaleFixtures::testFont(), font, error));
+		Common::String lines;
+		for (uint i = 0; i < 375; ++i)
+			lines += "a\n";
+		Common::Array<Telltale::FontLine> layout;
+		TS_ASSERT(!Telltale::layoutText(lines, font.glyphs, 0, 1, layout));
+		layout.clear();
+		TS_ASSERT(Telltale::layoutText(lines, font.glyphs, 0, 1, layout, 1024));
+		TS_ASSERT_EQUALS(layout.size(), 376U);
+		TS_ASSERT(!Telltale::layoutText(lines, font.glyphs, 0, 1, layout, 4097));
+	}
+
 	void test_font_rejects_bad_tables_and_preserves_result() {
 		Telltale::FontDefinition font;
 		Telltale::Diagnostic error;

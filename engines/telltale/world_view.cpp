@@ -178,10 +178,27 @@ bool WorldView::addActors(const ResourceStore &store, const ScriptScheduler &sch
 		const auto *props = scheduler.agentProperties(_scene, i);
 		const auto *mesh = get(props, meshKey, PropertyValue::kD3DMeshHandle);
 		const bool rendered = mesh && !mesh->string.empty();
+		if (_attachmentParents.size() <= i) {
+			_attachmentParents.resize(i + 1);
+			_jointAttached.resize(i + 1);
+		}
+		_attachmentParents[i] = 0xffffffff;
+		_jointAttached[i] = records[i].attachmentJoint != 0;
+		SceneInlineTransform transform;
+		Diagnostic ignored;
+		if (SceneInlineReader::parse(records[i], transform, ignored) && !transform.parentName.empty()) {
+			for (uint parent = 0; parent < records.size(); ++parent) {
+				if (records[parent].name.equalsIgnoreCase(transform.parentName)) {
+					_attachmentParents[i] = parent;
+					break;
+				}
+			}
+		}
 		SelectionBox box;
 		if (box.read(props, rendered)) {
 			box.name = records[i].name;
 			box.agent = i;
+			box.parent = _attachmentParents[i];
 			_boxes.push_back(box);
 		}
 		if (!rendered)
@@ -267,6 +284,19 @@ bool WorldView::draw(const ResourceStore &store, const ScriptScheduler &schedule
 	const auto *props = scheduler.agentProperties(_scene, cam);
 	if (!_motion.sample(scheduler, error) || !updateActors(store, scheduler, error))
 		return false;
+	const auto &records = world.definition.agents;
+	_selectable.resize(records.size());
+	_transparentPickDepth.resize(records.size());
+	for (uint i = 0; i < records.size(); ++i) {
+		_selectable[i] = scheduler.agentSelectable(_scene, i, false);
+		_transparentPickDepth[i] = 0;
+	}
+	for (const auto &box : _boxes) {
+		if (box.parent < records.size() && _selectable[box.agent] &&
+		    _motion.visible(box.agent, !scheduler.isAgentHidden(_scene, box.agent)) && !_selectable[box.parent])
+			_transparentPickDepth[box.parent] = 1;
+	}
+	markJointAttachedPickThrough();
 	const float fov = _motion.scalar(cam, kFieldOfView, scalar(props, kFieldOfView, 0));
 	if (!(fov > 1 && fov <= 160))
 		return fail(error, camName, "Invalid world field of view");
@@ -288,17 +318,35 @@ bool WorldView::draw(const ResourceStore &store, const ScriptScheduler &schedule
 		uint end = first + 1;
 		while (end < _actors.size() && _actors[first].layer == _actors[end].layer)
 			++end;
-		for (int pass = 0; pass < 2; ++pass) {
-			for (uint i = first; i < end; ++i)
+		// Overlay plates must be behind depth-tested 3D actors in their layer.
+		// Keep each group’s solid pass before its blended pass.
+		for (uint pass = 0; pass < drawPassCount(world.animatedOverlay); ++pass) {
+			const bool transparent = (pass % 2) != 0;
+			for (uint i = first; i < end; ++i) {
+				if (!inDrawPass(_actors[i], world.animatedOverlay, pass))
+					continue;
 				if (_motion.visible(_actors[i].agent, !scheduler.isAgentHidden(_scene, _actors[i].agent)) &&
-				    !drawActor(store, scheduler, clip, seconds, camera, i, pass != 0, error))
+				    !drawActor(store, scheduler, clip, seconds, camera, i, transparent, error))
 					return false;
+			}
 		}
 		first = end;
 	}
 	if (!drawSelectionBoxes(scheduler, camera, error))
 		return false;
 	return renderer().finish() || fail(error, world.name, "World renderer failed to finish frame");
+}
+
+void WorldView::markJointAttachedPickThrough() {
+	const uint count = MIN(_attachmentParents.size(), _transparentPickDepth.size());
+	for (uint agent = 0; agent < count; ++agent) {
+		const uint parent = _attachmentParents[agent];
+		// Mounted sibling meshes share an assembly root with its use boxes.
+		// Let those boxes pass their mesh in the box pass; unrelated geometry
+		// keeps its normal pick depth and still occludes them.
+		if (_jointAttached[agent] && !_selectable[agent] && parent < count && _transparentPickDepth[parent])
+			_transparentPickDepth[agent] = 1;
+	}
 }
 
 bool WorldView::drawSelectionBoxes(const ScriptScheduler &scheduler, const AgentPose &camera, Diagnostic &error) {
@@ -315,7 +363,7 @@ bool WorldView::drawSelectionBoxes(const ScriptScheduler &scheduler, const Agent
 	paint.pickOnly = true;
 	for (uint i = 0; i < _boxes.size(); ++i) {
 		const auto &box = _boxes[i];
-		if (!_motion.visible(box.agent, !scheduler.isAgentHidden(_scene, box.agent)) || !scheduler.agentSelectable(box.name, false))
+		if (!_motion.visible(box.agent, !scheduler.isAgentHidden(_scene, box.agent)) || !_selectable[box.agent])
 			continue;
 		AgentPose pose;
 		if (!scheduler.worldPose(_scene, box.agent, pose, error, &_motion))
@@ -482,12 +530,13 @@ bool WorldView::drawActor(const ResourceStore &store, const ScriptScheduler &sch
 		paint.tile = true;
 		paint.testDepth = actor.testDepth;
 		paint.writeDepth = actor.testDepth && actor.writeDepth;
+		paint.writePickDepth = !_transparentPickDepth[actor.agent];
 		paint.glow = batch.glow;
 		paint.cullBack = !batch.twoSided;
 		paint.blend = WorldPaint::blendFor(mode);
 		paint.ignoreAlpha = mode == 0;
 		paint.alphaTest = mode == 3 ? 128 : 0;
-		paint.actor = scheduler.agentSelectable(actor.name, false) ? index + 1 : 0;
+		paint.actor = _selectable[actor.agent] ? index + 1 : 0;
 		if (!renderer().batch(*image, paint, _points, tri, batch.triangleCount * 3))
 			return fail(error, actor.name, "Could not render material");
 		// Other materials can share these vertices, including the same lighting group.

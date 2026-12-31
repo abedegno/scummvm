@@ -33,13 +33,19 @@ struct PropertySet;
 // layers. Only the body interval sets the period of a complete stride.
 struct WalkCycle {
 	Common::String file;
-	float duration = 0, speed = 0;
+	float duration = 0, speed = 0, timelineDuration = 0;
 	Common::Array<float> contacts; // Sorted fractions of one stride.
 	Cinematic chore;
 	AnimationClip animation;
 	ByteBuffer bytes;
 
 	bool load(const ResourceStore &store, const Common::String &name, const PropertySet &props, Diagnostic &error);
+
+private:
+	friend struct WalkCycleTestAccess;
+	static bool durationSupported(const CinematicResource *body, float duration);
+public:
+	bool hasLayeredTimeline() const { return timelineDuration > duration; }
 };
 
 class WalkClock {
@@ -51,10 +57,13 @@ public:
 
 	double phase() const { return _phase; }
 	float weight() const { return _weight; }
+	float timelineTime() const { return _timelineTime; }
+	void resetTimeline() { _timelineTime = 0; }
 
 private:
 	double _phase = 0;
 	float _weight = 0;
+	float _timelineTime = 0;
 };
 
 } // End of namespace Telltale

@@ -25,8 +25,140 @@
 #include "telltale/world_view.h"
 
 namespace Telltale {
+struct CinematicTestAccess {
+	static void makeTerminalAnimation(Cinematic &clip) {
+		clip._duration = 2;
+		clip._targets.resize(1);
+		clip._targets[0].name = "Guybrush";
+		clip._targets[0].resources.push_back(0);
+		clip._resources.resize(1);
+		auto &resource = clip._resources[0];
+		resource.type = CinematicResource::kAnimation;
+		resource.duration = 1;
+		resource.reference = "getup.anm";
+		resource.intervals.emplace_back();
+		resource.intervals.back().start = 1;
+		resource.intervals.back().end = 2;
+		resource.channels.emplace_back();
+		resource.channels.back().property = CinematicChannel::kTime;
+		resource.channels.back().keys.emplace_back();
+	}
+	static void addFadingContribution(Cinematic &clip) {
+		auto &resource = clip._resources[0];
+		resource.channels.emplace_back();
+		auto &channel = resource.channels.back();
+		channel.property = 0x9bd341586e7fb5f6ULL;
+		for (const auto &entry : {std::pair<float, float>(1, 0), {1.25f, 1}, {1.75f, 1}, {2, 0}}) {
+			channel.keys.emplace_back();
+			channel.keys.back().time = entry.first;
+			channel.keys.back().value.components[0] = entry.second;
+		}
+	}
+	static void addSecondFadingTerminalAnimation(Cinematic &clip) {
+		clip._resources.push_back(clip._resources[0]);
+		clip._resources[1].reference = "getup-second.anm";
+		clip._resources[1].channels.back().keys[2].time = 1.6f;
+		clip._targets[0].resources.push_back(1);
+	}
+	static void addNonterminalAnimation(Cinematic &clip) {
+		clip._resources.emplace_back();
+		auto &resource = clip._resources.back();
+		resource.type = CinematicResource::kAnimation;
+		resource.duration = .5f;
+		resource.reference = "gesture.anm";
+		resource.intervals.emplace_back();
+		resource.intervals.back().start = 0;
+		resource.intervals.back().end = 1.5f;
+		resource.channels.emplace_back();
+		resource.channels.back().property = CinematicChannel::kTime;
+		resource.channels.back().keys.emplace_back();
+		clip._targets[0].resources.push_back(1);
+	}
+	static void makeHeldAnimation(Cinematic &clip) {
+		clip._duration = .4f;
+		clip._targets.resize(1);
+		clip._targets[0].name = "default";
+		clip._targets[0].resources.push_back(0);
+		clip._resources.resize(1);
+		auto &resource = clip._resources[0];
+		resource.type = CinematicResource::kAnimation;
+		resource.duration = 1.5667f;
+		resource.intervals.emplace_back();
+		resource.intervals.back().start = 0;
+		resource.intervals.back().end = .4f;
+		resource.channels.emplace_back();
+		resource.channels.back().property = CinematicChannel::kTime;
+		resource.channels.back().keys.emplace_back();
+		resource.reference = "wheelA.anm";
+		clip._resources.emplace_back();
+		clip._resources.back().type = CinematicResource::kSound;
+		clip._resources.back().reference = "sample.wav";
+		clip._targets[0].resources.push_back(1);
+	}
+	static void addWeight(Cinematic &clip) { clip._resources[0].weights.emplace_back(); }
+	static void clearWeights(Cinematic &clip) { clip._resources[0].weights.clear(); }
+	static void setLooping(Cinematic &clip, bool value) { clip._resources[0].intervals[0].looping = value; }
+	static void setStart(Cinematic &clip, float value) { clip._resources[0].intervals[0].start = value; }
+	static void setEnd(Cinematic &clip, float value) { clip._resources[0].intervals[0].end = value; }
+	static void setDuration(Cinematic &clip, float value) { clip._resources[0].duration = value; }
+	static void setTarget(Cinematic &clip, const Common::String &name) { clip._targets[0].name = name; }
+	static void duplicateResource(Cinematic &clip) { clip._targets[0].resources.push_back(0); }
+	static void removeLastResource(Cinematic &clip) { clip._targets[0].resources.pop_back(); }
+	static void addInlineResource(Cinematic &clip) {
+		clip._resources.emplace_back();
+		clip._resources.back().type = CinematicResource::kInline;
+		clip._targets[0].resources.push_back(2);
+	}
+};
+}
+
+namespace Telltale {
 
 struct WorldMotionTestAccess {
+	static bool attachedAssemblyPickThrough() {
+		WorldView view;
+		view._attachmentParents = {1, 0xffffffff, 1, 1, 1, 5};
+		view._jointAttached = {0, 0, 1, 0, 1, 1};
+		view._selectable = {1, 0, 0, 0, 1, 0};
+		view._transparentPickDepth = {0, 1, 0, 0, 0, 0};
+		view.markJointAttachedPickThrough();
+		return view._transparentPickDepth[0] == 0 && view._transparentPickDepth[1] == 1 &&
+		       view._transparentPickDepth[2] == 1 && view._transparentPickDepth[3] == 0 &&
+		       view._transparentPickDepth[4] == 0 && view._transparentPickDepth[5] == 0;
+	}
+
+	static bool overlayPassOrder() {
+		WorldView view;
+		view._actors.resize(2);
+		view._actors[0].agent = 3; // Near, depth-tested object is stored first.
+		view._actors[0].testDepth = true;
+		view._actors[1].agent = 7; // Flat map plate shares the layer.
+		view._actors[1].testDepth = false;
+		Common::Array<uint> overlayActors, overlayModes, worldActors;
+		for (uint pass = 0; pass < WorldView::drawPassCount(true); ++pass) {
+			for (const auto &actor : view._actors) {
+				if (WorldView::inDrawPass(actor, true, pass)) {
+					overlayActors.push_back(actor.agent);
+					overlayModes.push_back(pass % 2);
+				}
+			}
+		}
+		for (uint pass = 0; pass < WorldView::drawPassCount(false); ++pass)
+			for (const auto &actor : view._actors)
+				if (WorldView::inDrawPass(actor, false, pass))
+					worldActors.push_back(actor.agent);
+		static const uint expectedOverlay[] = {7, 7, 3, 3};
+		static const uint expectedModes[] = {0, 1, 0, 1};
+		static const uint expectedWorld[] = {3, 7, 3, 7};
+		if (overlayActors.size() != ARRAYSIZE(expectedOverlay) || overlayModes.size() != ARRAYSIZE(expectedModes) ||
+		    worldActors.size() != ARRAYSIZE(expectedWorld))
+			return false;
+		for (uint i = 0; i < ARRAYSIZE(expectedOverlay); ++i)
+			if (overlayActors[i] != expectedOverlay[i] || overlayModes[i] != expectedModes[i] || worldActors[i] != expectedWorld[i])
+				return false;
+		return true;
+	}
+
 	static bool add(WorldMotion &motion, const Cinematic &clip, float time, float weight, int priority, uint depth) {
 		motion._agents.resize(1);
 		Diagnostic error;
@@ -35,6 +167,19 @@ struct WorldMotionTestAccess {
 
 	static void useStore(WorldMotion &motion, const ResourceStore &store) {
 		motion._store = &store;
+	}
+
+	static void prepareIdle(WorldMotion &motion, const ResourceStore &store) {
+		motion._store = &store;
+		motion._agents.resize(1);
+	}
+
+	static bool idleClip(WorldMotion &motion, const Common::String &file, Diagnostic &error) {
+		return motion.idleClip(0, file, 0, -1000000, error);
+	}
+
+	static uint missingCount(const WorldMotion &motion) {
+		return motion._missingLayers.size();
 	}
 
 	static bool attach(WorldMotion &motion, Cinematic &clip, bool ambiguous) {
@@ -162,6 +307,14 @@ class TelltaleWorldMotionTestSuite : public CxxTest::TestSuite {
 	};
 
 public:
+	void testOnlyJointAttachedUnselectableAssemblySiblingsPassThePickDepth() {
+		TS_ASSERT(Telltale::WorldMotionTestAccess::attachedAssemblyPickThrough());
+	}
+
+	void testAnimatedOverlayDrawsFlatAndDepthTestedActorsInSeparatePasses() {
+		TS_ASSERT(Telltale::WorldMotionTestAccess::overlayPassOrder());
+	}
+
 	void testSmallPropUsesItsInteractionBoxWithoutCoveringLargeMeshes() {
 		using namespace Telltale;
 		PropertySet props;
@@ -221,6 +374,23 @@ public:
 				TS_ASSERT_EQUALS(pose.position.x(), 5);
 			}
 		}
+	}
+
+	void testMissingIdleLayersAreOptionalButInvalidIdleNamesStayStrict() {
+		using namespace Telltale;
+		ResourceStore store;
+		WorldMotion motion;
+		WorldMotionTestAccess::prepareIdle(motion, store);
+		Diagnostic error;
+		TS_ASSERT(WorldMotionTestAccess::idleClip(motion, "absent.chore", error));
+		TS_ASSERT(error.code.empty());
+		TS_ASSERT_EQUALS(WorldMotionTestAccess::missingCount(motion), 1U);
+		TS_ASSERT(WorldMotionTestAccess::idleClip(motion, "absent.chore", error));
+		TS_ASSERT_EQUALS(WorldMotionTestAccess::missingCount(motion), 1U);
+		TS_ASSERT(WorldMotionTestAccess::idleClip(motion, "absent.anm", error));
+		TS_ASSERT_EQUALS(WorldMotionTestAccess::missingCount(motion), 2U);
+		TS_ASSERT(!WorldMotionTestAccess::idleClip(motion, "../bad.chore", error));
+		TS_ASSERT_EQUALS(error.code, "invalid_chore_name");
 	}
 
 	void testAttachedEffectKeepsItsOffsetWhileVisibilityChanges() {
@@ -355,6 +525,87 @@ public:
 		span.end = base.duration;
 		weight.keys.back().value.components[0] = 0;
 		TS_ASSERT(!WorldMotionTestAccess::hold(base, .9f, 1));
+	}
+
+	void testSimpleCompletedControllerHoldsOnlyItsUnweightedTerminalAnimation() {
+		using namespace Telltale;
+		Cinematic clip;
+		CinematicTestAccess::makeHeldAnimation(clip);
+		TS_ASSERT(clip.heldAnimation() != nullptr);
+		TS_ASSERT_EQUALS(clip.heldAnimation()->reference, "wheelA.anm");
+		CinematicTestAccess::setStart(clip, -.000001f);
+		TS_ASSERT(clip.heldAnimation() != nullptr);
+		CinematicTestAccess::setStart(clip, -.001f);
+		TS_ASSERT(clip.heldAnimation() == nullptr);
+		CinematicTestAccess::setStart(clip, 0);
+		CinematicTestAccess::addWeight(clip);
+		TS_ASSERT(clip.heldAnimation() == nullptr);
+		CinematicTestAccess::clearWeights(clip);
+		CinematicTestAccess::setLooping(clip, true);
+		TS_ASSERT(clip.heldAnimation() == nullptr);
+		CinematicTestAccess::setLooping(clip, false);
+		CinematicTestAccess::setTarget(clip, "wheelA");
+		TS_ASSERT(clip.heldAnimation() == nullptr);
+		CinematicTestAccess::setTarget(clip, "default");
+		CinematicTestAccess::duplicateResource(clip);
+		TS_ASSERT(clip.heldAnimation() == nullptr);
+		CinematicTestAccess::removeLastResource(clip);
+		CinematicTestAccess::addInlineResource(clip);
+		TS_ASSERT(clip.heldAnimation() == nullptr);
+	}
+
+	void testChoreTerminalPoseRequiresAFullWeightAnimationEndingAtClipEnd() {
+		using namespace Telltale;
+		Cinematic clip;
+		CinematicTestAccess::makeTerminalAnimation(clip);
+		TS_ASSERT(clip.terminalAnimation(0));
+		TS_ASSERT(clip.targetHasPose(0));
+		TS_ASSERT_EQUALS(clip.terminalAnimation(1), false);
+		CinematicTestAccess::setStart(clip, .5f);
+		TS_ASSERT(clip.terminalAnimation(0));
+		CinematicTestAccess::setEnd(clip, 1.999f);
+		TS_ASSERT(!clip.terminalAnimation(0));
+		CinematicTestAccess::setEnd(clip, 2);
+		CinematicTestAccess::setLooping(clip, true);
+		TS_ASSERT(!clip.terminalAnimation(0));
+		CinematicTestAccess::setLooping(clip, false);
+		CinematicTestAccess::addWeight(clip);
+		TS_ASSERT(!clip.terminalAnimation(0));
+		CinematicTestAccess::clearWeights(clip);
+		CinematicTestAccess::setDuration(clip, 2.1f);
+		TS_ASSERT(!clip.terminalAnimation(0));
+	}
+
+	void testTerminalPoseUsesLastFullContributionKeyBeforeFadeOut() {
+		using namespace Telltale;
+		Cinematic clip;
+		CinematicTestAccess::makeTerminalAnimation(clip);
+		CinematicTestAccess::addFadingContribution(clip);
+		CinematicTestAccess::addSecondFadingTerminalAnimation(clip);
+		float time = -1;
+		TS_ASSERT(clip.terminalAnimation(0));
+		TS_ASSERT(clip.terminalPoseTime(0, time));
+		TS_ASSERT_DELTA(time, 1.75f, .0001f);
+		TS_ASSERT(clip.terminalAnimation(1));
+		TS_ASSERT(clip.terminalPoseTime(1, time));
+		TS_ASSERT_DELTA(time, 1.6f, .0001f);
+
+		// A malformed envelope must not leave a partially weighted pose behind.
+		CinematicTestAccess::setEnd(clip, 1.9f);
+		TS_ASSERT(!clip.terminalAnimation(0));
+		TS_ASSERT(!clip.terminalPoseTime(0, time));
+	}
+
+	void testTerminalPoseSnapshotDropsNonterminalResources() {
+		using namespace Telltale;
+		Cinematic clip;
+		CinematicTestAccess::makeTerminalAnimation(clip);
+		CinematicTestAccess::addNonterminalAnimation(clip);
+		const Cinematic snapshot = clip.terminalPoseSnapshot(0);
+		TS_ASSERT_EQUALS(snapshot.resources().size(), 1u);
+		TS_ASSERT_EQUALS(snapshot.targets().size(), 1u);
+		TS_ASSERT_EQUALS(snapshot.targets()[0].resources.size(), 1u);
+		TS_ASSERT(snapshot.terminalAnimation(snapshot.targets()[0].resources[0]));
 	}
 
 	void testBlockingReleasesToIdleAtZeroContribution() {

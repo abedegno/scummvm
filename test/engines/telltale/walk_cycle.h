@@ -22,6 +22,14 @@
 #include <cxxtest/TestSuite.h>
 #include "telltale/walk_cycle.h"
 
+namespace Telltale {
+struct WalkCycleTestAccess {
+	static bool durationSupported(const CinematicResource *body, float duration) {
+		return WalkCycle::durationSupported(body, duration);
+	}
+};
+}
+
 class TelltaleWalkCycleTestSuite : public CxxTest::TestSuite {
 	using Cycle = Telltale::WalkCycle;
 	using Clock = Telltale::WalkClock;
@@ -36,6 +44,47 @@ class TelltaleWalkCycleTestSuite : public CxxTest::TestSuite {
 	}
 
 public:
+	void testStrideDurationAllowsRepeatedBodyIntervalsOnly() {
+		using Resource = Telltale::CinematicResource;
+		TS_ASSERT(Telltale::WalkCycleTestAccess::durationSupported(nullptr, 1.f));
+		TS_ASSERT(!Telltale::WalkCycleTestAccess::durationSupported(nullptr, 0.f));
+		Resource body;
+		Telltale::CinematicInterval interval;
+		interval.start = 0;
+		interval.end = 1;
+		body.intervals.push_back(interval);
+		TS_ASSERT(Telltale::WalkCycleTestAccess::durationSupported(&body, 1.f));
+		body.intervals.front().end = 11;
+		body.intervals.front().looping = true;
+		TS_ASSERT(Telltale::WalkCycleTestAccess::durationSupported(&body, 1.f));
+		body.intervals.front().end = .5f;
+		TS_ASSERT(!Telltale::WalkCycleTestAccess::durationSupported(&body, 1.f));
+		body.intervals.front().looping = false;
+		TS_ASSERT(!Telltale::WalkCycleTestAccess::durationSupported(&body, 1.f));
+		body.intervals.front().end = 1;
+		body.intervals.front().start = .01f;
+		TS_ASSERT(!Telltale::WalkCycleTestAccess::durationSupported(&body, 1.f));
+	}
+
+	void testLayeredTimelineTracksWholeStridesWithoutDriftingAndWraps() {
+		auto gait = cycle();
+		gait.timelineDuration = 11;
+		Clock clock;
+		Common::Array<float> steps;
+		TS_ASSERT(clock.advance(gait, .5f, 3.f, 0, 0, 0, steps));
+		TS_ASSERT_DELTA(clock.phase(), .5f, .00001f);
+		TS_ASSERT_DELTA(clock.timelineTime(), 1.5f, .00001f);
+		TS_ASSERT(clock.advance(gait, .5f, 16.f, 0, 0, 0, steps));
+		TS_ASSERT(clock.advance(gait, .5f, 4.f, 0, 0, 0, steps));
+		TS_ASSERT_DELTA(clock.phase(), .5f, .00001f);
+		TS_ASSERT_DELTA(clock.timelineTime(), .5f, .00001f);
+		TS_ASSERT(clock.advance(gait, .1f, 0, 0, 0, 1, steps));
+		TS_ASSERT_DELTA(clock.timelineTime(), .5f, .00001f);
+		TS_ASSERT(clock.advance(gait, 1.f, 0, 0, 0, 1, steps));
+		TS_ASSERT_EQUALS(clock.timelineTime(), 0.f);
+		TS_ASSERT_EQUALS(clock.phase(), 0.);
+	}
+
 	void testDistanceDrivesTheStrideAndZeroTravelOnlyFades() {
 		const auto gait = cycle();
 		Clock clock;

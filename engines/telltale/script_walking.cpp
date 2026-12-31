@@ -55,6 +55,8 @@ bool ScriptScheduler::startStride(AgentObject &actor, Diagnostic &error) {
 	const auto &file = handle.string.empty() ? handle.secondary : handle.string;
 	if (actor.cycle && actor.cycle->file == file)
 		return true;
+	if (actor.cycle)
+		actor.walk.resetTimeline();
 	// The same resource can have different foot nodes on different actors.
 	for (const auto &asset : _walks) {
 		if (asset.owner == &actor && asset.cycle.file == file) {
@@ -123,8 +125,11 @@ bool ScriptScheduler::updateWalking(Diagnostic &error) {
 			continue;
 		const float distance = actor.distance;
 		actor.distance = 0;
-		if (distance > 0 && !startStride(actor, error))
-			return false;
+		if (distance > 0) {
+			++actor.poseEpoch;
+			if (!startStride(actor, error))
+				return false;
+		}
 		const auto &props = actor.properties;
 		const auto clamp = props.entries.find(kClamp);
 		const bool enabled = clamp != props.entries.end() && clamp->_value.type == PropertyValue::kBool && clamp->_value.integer;

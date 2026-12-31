@@ -94,6 +94,44 @@ public:
 		TS_ASSERT_SAME_DATA(target.data, before, sizeof(before));
 	}
 
+	void testChildUseAreaCanPassItsDisabledParentWithoutPassingOtherOccluders() {
+		Target target;
+		Material parent;
+		parent.writePickDepth = false;
+		quad(target, solid(30, 30, 30), parent, 2);
+
+		Material child;
+		child.pickOnly = true;
+		child.actor = 12;
+		quad(target, solid(255, 255, 255), child, 3);
+		TS_ASSERT_EQUALS(target.raster.pick(4, 4), 12U);
+
+		Target blocked;
+		quad(blocked, solid(30, 30, 30), parent, 2);
+		Material unrelated;
+		quad(blocked, solid(10, 10, 10), unrelated, 1.5f);
+		quad(blocked, solid(255, 255, 255), child, 3);
+		TS_ASSERT_EQUALS(blocked.raster.pick(4, 4), 0U);
+	}
+
+	void testJointAttachedSiblingCanPassThroughOnlyItsAssembly() {
+		Target target;
+		Material assembly;
+		assembly.writePickDepth = false;
+		quad(target, solid(30, 30, 30), assembly, 2);
+		quad(target, solid(60, 60, 60), assembly, 1.5f); // Joint-attached mounted mesh.
+
+		Material wheel;
+		wheel.pickOnly = true;
+		wheel.actor = 17;
+		quad(target, solid(255, 255, 255), wheel, 3);
+		TS_ASSERT_EQUALS(target.raster.pick(4, 4), 17U);
+
+		Material unrelated;
+		quad(target, solid(10, 10, 10), unrelated, 1.25f);
+		TS_ASSERT_EQUALS(target.raster.pick(4, 4), 0U);
+	}
+
 	void testMipmapBudgetAndRectangularLevels() {
 		auto image = solid(0, 0, 0);
 		image.width = 4;

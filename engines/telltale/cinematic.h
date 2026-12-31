@@ -98,9 +98,21 @@ public:
 	const Common::String &scene() const { return _scene; }
 	const Common::Array<CinematicResource> &resources() const { return _resources; }
 	const Common::Array<CinematicTarget> &targets() const { return _targets; }
+	// Returns the single full-strength nonlooping animation that spans this
+	// default-target chore and outlasts it, when the authored shape is safe to hold.
+	const CinematicResource *heldAnimation() const;
+	// An animation which reaches the end of its containing chore can supply the
+	// actor's last pose until a later pose controller takes over.
+	bool terminalAnimation(uint index) const;
+	// Returns the last time at which a terminal animation has full contribution.
+	bool terminalPoseTime(uint index, float &seconds) const;
+	bool targetHasPose(uint target) const;
+	Cinematic terminalPoseSnapshot(uint target) const;
 
 	// Target properties hold their first and last keys. Clip controls are resource-specific.
 	bool sample(const Common::String &target, uint64 key, float seconds, MenuValue &out) const;
+	// True only when one authored target channel holds the same typed value at every key.
+	bool constantTargetChannel(const Common::String &target, uint64 key, MenuValue::Type type, MenuValue &out) const;
 	// Original stepped key and start time for animation handles and acting styles.
 	const CinematicKey *heldKey(uint target, uint64 property, float seconds) const;
 	bool sampleResource(uint index, uint64 key, float seconds, MenuValue &out) const;
@@ -114,6 +126,8 @@ public:
 	bool localTime(uint index, float seconds, float &out) const;
 
 private:
+	friend struct CinematicTestAccess;
+	friend struct ScriptSchedulerTestAccess;
 	const CinematicTarget *findTarget(const Common::String &name) const;
 
 	Common::String _scene;

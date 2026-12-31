@@ -40,6 +40,28 @@ const uint64 kTriggerEnabled = 0xc29a3430ddc312eaULL;
 
 const uint64 ScriptScheduler::kActionVisible;
 
+bool ScriptScheduler::mirroredTimelineTarget(const CinematicTarget &target, const CinematicTarget &bound,
+											 const Common::Array<CinematicResource> &resources) {
+	if (target.parent != bound.parent || target.joint != bound.joint || target.sceneAnchor != bound.sceneAnchor ||
+	    target.offset.x != bound.offset.x || target.offset.y != bound.offset.y || target.offset.z != bound.offset.z ||
+	    target.rotation.x != bound.rotation.x || target.rotation.y != bound.rotation.y ||
+	    target.rotation.z != bound.rotation.z || target.rotation.w != bound.rotation.w)
+		return false;
+	bool hasNestedChore = false;
+	for (uint index : target.resources) {
+		if (index >= resources.size())
+			return false;
+		const auto &resource = resources[index];
+		if (resource.type == CinematicResource::kInline || resource.type == CinematicResource::kSound)
+			continue;
+		if (resource.type != CinematicResource::kChore ||
+		    Common::find(bound.resources.begin(), bound.resources.end(), index) == bound.resources.end())
+			return false;
+		hasNestedChore = true;
+	}
+	return hasNestedChore;
+}
+
 bool ScriptScheduler::bindTimeline(Timeline &timeline, const ChoreDefinition &chore, Diagnostic &error, AgentObject *replacement) {
 	Timeline staged;
 	if (!staged.clip.parse(chore, error))
@@ -58,6 +80,19 @@ bool ScriptScheduler::bindTimeline(Timeline &timeline, const ChoreDefinition &ch
 			scene = replacement->scene;
 			agent = replacement->agent;
 		} else if (!activeAgent(name.c_str(), name.size(), scene, agent)) {
+			bool mirrored = false;
+			for (const auto &candidate : targets) {
+				uint boundScene, boundAgent;
+				if (candidate.name.equalsIgnoreCase(name) ||
+				    !activeAgent(candidate.name.c_str(), candidate.name.size(), boundScene, boundAgent))
+					continue;
+				if (mirroredTimelineTarget(targets[i], candidate, staged.clip.resources())) {
+					mirrored = true;
+					break;
+				}
+			}
+			if (mirrored)
+				continue;
 			// A chore can animate a virtual target without a scene object
 			// (for example, a gaze marker or a runtime shadow). Its own
 			// keys remain available through the clip for dependent tracks.
@@ -98,7 +133,9 @@ bool ScriptScheduler::bindTimeline(Timeline &timeline, const ChoreDefinition &ch
 				return false;
 			}
 		}
-		staged.bindings.push_back({i, object});
+		if (staged.clip.targetHasPose(i))
+			++object->poseEpoch;
+		staged.bindings.push_back({i, object, object->poseEpoch});
 	}
 	timeline = Common::move(staged);
 	debug(6, "Telltale bound timeline %s", chore.filename.c_str());
@@ -110,9 +147,28 @@ const ScriptScheduler::IdleAudio *ScriptScheduler::idleAudio(const Common::Strin
 	if (it != _idleSounds.end())
 		return &it->_value;
 
+	auto cacheSilence = [&]() -> const IdleAudio * {
+		if (_idleSounds.size() >= 256) {
+			error.code = "chore.idle_audio";
+			error.resource = file;
+			error.detail = "Idle sound index limit exceeded";
+			return nullptr;
+		}
+		error.clear();
+		IdleAudio silent;
+		silent.index = _idleSounds.size() + 1;
+		_idleSounds[file] = Common::move(silent);
+		return &_idleSounds[file];
+	};
+
 	ChoreDefinition chore;
-	if (!ChoreReader::load(*_resources, file, chore, error))
+	if (!ChoreReader::load(*_resources, file, chore, error)) {
+		// The visual idle loader reports and caches the same missing layer.
+		// Cache silence here so audio indexing cannot abort the scene first.
+		if (error.code == "missing_resource")
+			return cacheSilence();
 		return nullptr;
+	}
 	if (_idleSounds.size() >= 256 || chore.bytes.size() > 16 * 1024 * 1024 - _idleAudioBytes) {
 		error.code = "chore.idle_audio";
 		error.resource = file;
@@ -146,7 +202,7 @@ bool ScriptScheduler::updateCues(Diagnostic &error) {
 	_activeCues.clear();
 	Common::Array<CinematicCue> sounds;
 	auto collect = [&](const CinematicSound &audio, const Timeline *timeline, const AgentObject *owner,
-	                   uint scene, uint32 id, float time, bool paused) {
+	                   uint scene, uint32 id, float time, bool paused, float contribution = 1.0f) {
 		if (scene >= _scenes.size() || !_scenes[scene].active)
 			return true;
 		if (!audio.sample(time, sounds) || sounds.size() > 256 - _activeCues.size()) {
@@ -159,6 +215,9 @@ bool ScriptScheduler::updateCues(Diagnostic &error) {
 			_activeCues.emplace_back();
 			auto &cue = _activeCues.back();
 			static_cast<CinematicCue &>(cue) = Common::move(sample);
+			// Controller fades are part of the cue's source gain. The mixer then
+			// applies the global music/effects level once, as it does for all cues.
+			cue.gain *= contribution;
 			cue.playback = id;
 			cue.age = time - cue.start;
 			cue.speed = paused ? 0 : _scenes[scene].timeScale * (owner ? owner->idleClock.rate() : 1);
@@ -199,7 +258,8 @@ bool ScriptScheduler::updateCues(Diagnostic &error) {
 	// A cue keeps its identity when earlier controllers finish and retire.
 	for (const auto &controller : _controllers) {
 		if (!controller.stopped && controller.time < controller.length && controller.timeline.hasSound &&
-		    !collect(controller.timeline.sounds, &controller.timeline, nullptr, controller.clockScene(), controller.playback, controller.time, controller.paused))
+		    !collect(controller.timeline.sounds, &controller.timeline, nullptr, controller.clockScene(), controller.playback,
+		             controller.time, controller.paused, controller.contribution))
 			return false;
 	}
 	// An idle can animate a whole scene. Sample it once for its owner,

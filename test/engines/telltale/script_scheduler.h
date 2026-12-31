@@ -61,6 +61,26 @@ struct CursorStateTestAccess {
 	static bool hidden(const ScriptScheduler &scheduler) { return scheduler._cursorHidden; }
 };
 struct DialogCallbackTestAccess {
+	static ByteBuffer rootPropInline() {
+		ByteBuffer bytes;
+		auto symbol = [&](const char *name) {
+			const uint64 hash = Preferences::hash(name, strlen(name));
+			TelltaleFixtures::word(bytes, uint32(hash));
+			TelltaleFixtures::word(bytes, uint32(hash >> 32));
+		};
+		TelltaleFixtures::word(bytes, 3);
+		symbol("Symbol"); TelltaleFixtures::word(bytes, 1);
+		TelltaleFixtures::word(bytes, 0x5fe50803); TelltaleFixtures::word(bytes, 0x99022105);
+		TelltaleFixtures::word(bytes, 0); TelltaleFixtures::word(bytes, 0);
+		symbol("Vector3"); TelltaleFixtures::word(bytes, 1);
+		TelltaleFixtures::word(bytes, 0x04d8c439); TelltaleFixtures::word(bytes, 0xa1fb3b44);
+		TelltaleFixtures::word(bytes, 0); TelltaleFixtures::word(bytes, 0); TelltaleFixtures::word(bytes, 0);
+		symbol("Quaternion"); TelltaleFixtures::word(bytes, 1);
+		TelltaleFixtures::word(bytes, 0x30d2d613); TelltaleFixtures::word(bytes, 0x53f29be3);
+		TelltaleFixtures::word(bytes, 0); TelltaleFixtures::word(bytes, 0); TelltaleFixtures::word(bytes, 0);
+		TelltaleFixtures::word(bytes, 0x3f800000);
+		return bytes;
+	}
 	static bool setSpeech(ScriptScheduler &scheduler, uint count, Diagnostic &error) {
 		scheduler._activeCues.clear();
 		for (uint i = 0; i < count; ++i) {
@@ -145,6 +165,65 @@ struct DialogCallbackTestAccess {
 		return ok;
 	}
 
+	static bool visibilityLifecycle(ScriptScheduler &scheduler, bool initiallyHidden,
+	                                bool animatedVisibility, bool explicitVisibility, bool expectedHidden,
+	                                bool temporaryProp = true) {
+		uint scene, agent;
+		if (!scheduler.activeAgent("logic_hints", 11, scene, agent))
+			return false;
+		scheduler._scenes[scene].world = true;
+		scheduler._scenes[scene].definition.agents[agent].inlineBytes = rootPropInline();
+		auto *object = scheduler.agentObject(scene, agent);
+		object->loaded = true;
+		const uint64 meshKey = Preferences::hash("D3D Mesh", 8);
+		const uint64 useableKey = Preferences::hash("Useable - Name", 14);
+		if (temporaryProp) {
+			auto &mesh = object->properties.entries[meshKey];
+			mesh.type = PropertyValue::kD3DMeshHandle;
+			mesh.string = "temporary-prop.d3dmesh";
+			auto &useable = object->properties.entries[useableKey];
+			useable.type = PropertyValue::kString;
+			useable.string = "temporaryProp";
+		} else {
+			object->properties.entries.erase(meshKey);
+			object->properties.entries.erase(useableKey);
+		}
+		object->hidden = initiallyHidden;
+		ScriptScheduler::DialogPlayback dialog;
+		dialog.plan.actions.clear();
+		auto &targets = const_cast<Common::Array<CinematicTarget> &>(dialog.timeline.clip.targets());
+		auto &resources = const_cast<Common::Array<CinematicResource> &>(dialog.timeline.clip.resources());
+		targets.emplace_back();
+		targets[0].name = "logic_hints";
+		targets[0].resources.push_back(0);
+		resources.emplace_back();
+		resources[0].type = CinematicResource::kChore;
+		if (animatedVisibility) {
+			targets[0].resources.push_back(1);
+			resources.emplace_back();
+			resources[1].type = CinematicResource::kInline;
+			resources[1].channels.emplace_back();
+			auto &channel = resources[1].channels.back();
+			channel.property = ScriptScheduler::kActionVisible;
+			channel.keys.emplace_back();
+			channel.keys[0].value.type = MenuValue::kBool;
+			channel.keys[0].value.boolean = true;
+		}
+		dialog.timeline.bindings.push_back({0, object});
+		if (explicitVisibility) {
+			DialogProperty action;
+			action.agent = "logic_hints";
+			action.key = ScriptScheduler::kActionVisible;
+			action.value.type = PropertyValue::kBool;
+			action.value.integer = 1;
+			dialog.plan.actions.push_back(action);
+		}
+		scheduler.captureDialogVisibility(dialog);
+		object->hidden = false; // The dialog's begin script reveals its temporary prop.
+		scheduler.restoreDialogVisibility(dialog);
+		return object->hidden == expectedHidden;
+	}
+
 	static void addPlayback(ScriptScheduler &scheduler) {
 		scheduler._dialogs.emplace_back();
 		auto &dialog = scheduler._dialogs.back();
@@ -181,6 +260,42 @@ struct ProjectOptionTestAccess {
 
 struct PropertyHandleTestAccess {
 	static uint inputMapperCount(const ScriptScheduler &scheduler) { return scheduler._mappers.size(); }
+	static ByteBuffer inlineOnlyPropertyBytes() {
+		ByteBuffer bytes = DialogCallbackTestAccess::rootPropInline();
+		WRITE_LE_UINT32(bytes.data(), 4);
+		TelltaleFixtures::word(bytes, 0x7575d6c0);
+		TelltaleFixtures::word(bytes, 0x9004c558);
+		TelltaleFixtures::word(bytes, 1);
+		const uint64 key = Preferences::hash("Fixture Property", 16);
+		TelltaleFixtures::word(bytes, uint32(key));
+		TelltaleFixtures::word(bytes, uint32(key >> 32));
+		bytes.push_back('1');
+		return bytes;
+	}
+	static bool malformedInlineRejected() {
+		SceneAgent agent;
+		agent.name = "malformed_inline";
+		agent.inlineBytes.push_back(0);
+		PropertySet properties;
+		Diagnostic error;
+		return !SceneInlineReader::overrides(agent, properties, error) && !error.code.empty();
+	}
+	static bool addInlineOnlyAgent(ScriptScheduler &scheduler, const char *sceneName, const char *agentName,
+	                               bool malformed = false) {
+		for (auto &scene : scheduler._scenes) {
+			if (!scene.active || !scene.name.equalsIgnoreCase(sceneName))
+				continue;
+			SceneAgent agent;
+			agent.name = agentName;
+			if (malformed)
+				agent.inlineBytes.push_back(0);
+			else
+				agent.inlineBytes = inlineOnlyPropertyBytes();
+			scene.definition.agents.push_back(Common::move(agent));
+			return true;
+		}
+		return false;
+	}
 
 	static void rememberConversation(ScriptScheduler &scheduler) {
 		auto &history = scheduler._dialogHistory["port.dlg"];
@@ -492,6 +607,198 @@ struct PropertyHandleTestAccess {
 	}
 };
 struct ScriptSchedulerTestAccess {
+	static void duplicateSelectableScenes(ScriptScheduler &scheduler) {
+		for (bool enabled : {true, false}) {
+			scheduler._scenes.emplace_back();
+			auto &scene = scheduler._scenes.back();
+			scene.name = enabled ? "world" : "overlay";
+			scene.active = true;
+			scene.definition.agents.emplace_back();
+			scene.definition.agents.back().name = "shared_agent";
+			auto *object = scheduler.agentObject(scheduler._scenes.size() - 1, 0);
+			object->loaded = true;
+			object->selectable = enabled ? 1 : 0;
+			auto &property = object->properties.entries[Preferences::hash("Game Selectable", 15)];
+			property.type = PropertyValue::kBool;
+			property.integer = enabled;
+		}
+	}
+	static Cinematic cameraPath(bool moving, bool wrongFov = false, bool missingFov = false, bool outOfRangeFov = false) {
+		Cinematic clip;
+		clip._targets.emplace_back();
+		clip._targets.back().name = "camera";
+		clip._targets.back().resources.push_back(0);
+		clip._resources.emplace_back();
+		auto add = [&](uint64 property, MenuValue::Type type, float first, float last) {
+			clip._resources[0].channels.emplace_back();
+			auto &channel = clip._resources[0].channels.back();
+			channel.property = property;
+			for (float value : {first, last}) {
+				channel.keys.emplace_back();
+				channel.keys.back().value.type = type;
+				channel.keys.back().value.components[0] = value;
+			}
+		};
+		add(0xa1fb3b4404d8c439ULL, MenuValue::kVector, 0, moving ? 1 : 0);
+		add(0x53f29be330d2d613ULL, MenuValue::kQuaternion, 0, 0);
+		clip._resources[0].channels.back().keys[0].value.components[3] = 1;
+		clip._resources[0].channels.back().keys[1].value.components[3] = 1;
+		if (!missingFov)
+			add(Preferences::hash("Field of View", 13), wrongFov ? MenuValue::kColor : MenuValue::kFloat, outOfRangeFov ? 170 : 54, outOfRangeFov ? 170 : 54);
+		return clip;
+	}
+	static bool idleAudioIsCachedSilence(ScriptScheduler &scheduler, const Common::String &file, Diagnostic &error) {
+		const auto *first = scheduler.idleAudio(file, error);
+		const auto *second = scheduler.idleAudio(file, error);
+		return first && first == second && first->duration == 0 && error.code.empty();
+	}
+	static void addHeldController(ScriptScheduler &scheduler, uint scene, uint agent, const Common::String &animation,
+	                              float time, bool stopped = false, bool paused = false, int32 priority = 100) {
+		scheduler._agentObjects.emplace_back();
+		auto &object = scheduler._agentObjects.back();
+		object.scene = scene;
+		object.agent = agent;
+		ScriptScheduler::Timeline timeline;
+		auto &clip = timeline.clip;
+		clip._duration = .4f;
+		clip._targets.resize(1);
+		clip._targets[0].name = "default";
+		clip._targets[0].resources.push_back(0);
+		clip._targets[0].resources.push_back(1);
+		clip._resources.resize(2);
+		auto &resource = clip._resources[0];
+		resource.type = CinematicResource::kAnimation;
+		resource.reference = animation;
+		resource.duration = 1.5667f;
+		resource.intervals.emplace_back();
+		resource.intervals.back().start = -.000001f;
+		resource.intervals.back().end = clip._duration;
+		resource.channels.emplace_back();
+		resource.channels.back().property = CinematicChannel::kTime;
+		resource.channels.back().keys.emplace_back();
+		clip._resources[1].type = CinematicResource::kSound;
+		clip._resources[1].reference = "sample.wav";
+		timeline.bindings.push_back({0, &object});
+		scheduler._controllers.emplace_back();
+		auto &controller = scheduler._controllers.back();
+		controller.timeline = Common::move(timeline);
+		controller.targetScene = scene;
+		controller.targetAgent = agent;
+		controller.length = .4f;
+		controller.time = time;
+		controller.priority = priority;
+		controller.stopped = stopped;
+		controller.paused = paused;
+	}
+	static void addTerminalController(ScriptScheduler &scheduler, uint scene, uint agent, float time,
+	                                  bool terminal = true, bool stopped = false) {
+		ScriptScheduler::AgentObject *object = nullptr;
+		for (auto &existing : scheduler._agentObjects)
+			if (existing.scene == scene && existing.agent == agent) {
+				object = &existing;
+				break;
+			}
+		if (!object) {
+			scheduler._agentObjects.emplace_back();
+			object = &scheduler._agentObjects.back();
+			object->scene = scene;
+			object->agent = agent;
+		}
+		if (scheduler._scenes.size() <= scene)
+			scheduler._scenes.resize(scene + 1);
+		auto &slots = scheduler._scenes[scene].agentSlots;
+		if (slots.size() <= agent)
+			slots.resize(agent + 1);
+		slots[agent].object = object;
+		++object->poseEpoch;
+		ScriptScheduler::Timeline timeline;
+		auto &clip = timeline.clip;
+		clip._duration = 1;
+		clip._targets.resize(1);
+		clip._targets[0].name = "Guybrush";
+		clip._targets[0].resources.push_back(0);
+		clip._resources.resize(1);
+		auto &resource = clip._resources[0];
+		resource.type = CinematicResource::kAnimation;
+		resource.reference = "getup.anm";
+		resource.duration = .5f;
+		resource.intervals.emplace_back();
+		resource.intervals.back().start = .5f;
+		resource.intervals.back().end = terminal ? 1 : .9f;
+		resource.channels.emplace_back();
+		resource.channels.back().property = CinematicChannel::kTime;
+		resource.channels.back().keys.emplace_back();
+		timeline.bindings.push_back({0, object, object->poseEpoch});
+		scheduler._controllers.emplace_back();
+		auto &controller = scheduler._controllers.back();
+		controller.timeline = Common::move(timeline);
+		controller.targetScene = scene;
+		controller.targetAgent = agent;
+		controller.length = 1;
+		controller.time = time;
+		controller.stopped = stopped;
+	}
+	static void setLastControllerTime(ScriptScheduler &scheduler, float time) {
+		scheduler._controllers.back().time = time;
+	}
+	static void setLastAgentPoseEpoch(ScriptScheduler &scheduler, uint32 epoch) {
+		scheduler._agentObjects.back().poseEpoch = epoch;
+	}
+	static void addRetainedTerminalPose(ScriptScheduler &scheduler, uint scene, uint agent) {
+		addTerminalController(scheduler, scene, agent, 1);
+		auto &controller = scheduler._controllers.back();
+		const auto &binding = controller.timeline.bindings.front();
+		ScriptScheduler::TerminalPose pose;
+		pose.scene = scene;
+		pose.agent = agent;
+		pose.poseEpoch = binding.object->poseEpoch;
+		pose.clip = controller.timeline.clip.terminalPoseSnapshot(binding.target);
+		pose.target = 0;
+		scheduler._terminalPoses[(uint64(scene) << 32) | agent] = Common::move(pose);
+		controller.stopped = true;
+		controller.timeline = ScriptScheduler::Timeline();
+	}
+	static Common::Array<ScriptScheduler::Motion> motions(const ScriptScheduler &scheduler, uint scene) {
+		Common::Array<ScriptScheduler::Motion> result;
+		scheduler.motions(scene, result);
+		return result;
+	}
+	static bool cameraPoseAndFov(ScriptScheduler &scheduler, const Common::String &name, AgentPose &pose, float &fov) {
+		uint scene = 0xffffffff, agent = 0xffffffff;
+		for (uint i = 0; i < scheduler._scenes.size() && scene == 0xffffffff; ++i)
+			for (uint j = 0; j < scheduler._scenes[i].definition.agents.size(); ++j)
+				if (scheduler._scenes[i].definition.agents[j].name.equalsIgnoreCase(name)) {
+					scene = i;
+					agent = j;
+					break;
+				}
+		if (scene == 0xffffffff)
+			return false;
+		auto *object = scheduler.agentObject(scene, agent);
+		Diagnostic error;
+		if (!scheduler.loadProperties(*object))
+			return false;
+		const auto *props = scheduler.agentProperties(scene, agent);
+		if (!props)
+			return false;
+		const auto found = props->entries.find(Preferences::hash("Field of View", 13));
+		if (found == props->entries.end() || found->_value.type != PropertyValue::kFloat)
+			return false;
+		fov = found->_value.components[0];
+		return scheduler.worldPose(scene, agent, pose, error);
+	}
+	static bool mirroredTarget(const CinematicTarget &target, const CinematicTarget &bound,
+	                           const Common::Array<CinematicResource> &resources) {
+		return ScriptScheduler::mirroredTimelineTarget(target, bound, resources);
+	}
+	static void setDialogHistory(ScriptScheduler &scheduler, const Common::String &filename,
+	                             const Common::String &item, uint32 exchange) {
+		scheduler._dialogHistory[filename].previous[item] = exchange;
+	}
+	static uint32 previousDialogExchange(const ScriptScheduler &scheduler, const Common::String &filename,
+	                                    const Common::String &item) {
+		return scheduler.previousDialogExchange(filename, item);
+	}
 	static bool setSelectableProperty(ScriptScheduler &scheduler, bool enabled) {
 		uint scene, index;
 		if (!scheduler.activeAgent("logic_hints", 11, scene, index))
@@ -504,6 +811,33 @@ struct ScriptSchedulerTestAccess {
 		property.type = PropertyValue::kBool;
 		property.integer = enabled;
 		return true;
+	}
+	static bool setAnimOrChore(ScriptScheduler &scheduler, const char *key, const char *animation,
+	                          const char *chore) {
+		uint scene, index;
+		if (!scheduler.activeAgent("logic_hints", 11, scene, index))
+			return false;
+		auto *actor = scheduler.agentObject(scene, index);
+		Diagnostic error;
+		if (!scheduler.resolveProperties(*actor, error))
+			return false;
+		auto &property = actor->properties.entries[Preferences::hash(key, strlen(key))];
+		property.type = PropertyValue::kAnimOrChore;
+		property.string = animation;
+		property.secondary = chore;
+		return true;
+	}
+	static bool animOrChoreMatches(const ScriptScheduler &scheduler, const char *key,
+	                              const char *animation, const char *chore) {
+		uint scene, index;
+		if (!scheduler.activeAgent("logic_hints", 11, scene, index))
+			return false;
+		const auto *actor = scheduler.existingAgent(scene, index);
+		if (!actor)
+			return false;
+		const auto found = actor->properties.entries.find(Preferences::hash(key, strlen(key)));
+		return found != actor->properties.entries.end() && found->_value.type == PropertyValue::kAnimOrChore &&
+		       found->_value.string == animation && found->_value.secondary == chore;
 	}
 	static bool setSound(ScriptScheduler &scheduler, const char *name, const char *key = "effect") {
 		uint scene, index;
@@ -1253,6 +1587,77 @@ class TelltaleScriptSchedulerTestSuite : public CxxTest::TestSuite {
 	}
 
 public:
+	void test_mirrored_nested_timeline_target_requires_exact_chore_schedule() {
+		using namespace Telltale;
+		CinematicTarget alias, actor;
+		alias.name = "Guybrush_shadow";
+		actor.name = "Guybrush";
+		Common::Array<CinematicResource> resources;
+		CinematicResource nested;
+		nested.type = CinematicResource::kChore;
+		nested.name = "landing.chore";
+		nested.reference = "landing.chore";
+		nested.priority = 30;
+		nested.duration = 3.5667f;
+		CinematicInterval interval;
+		interval.start = 0;
+		interval.end = 3.5667f;
+		interval.offset = 1;
+		nested.intervals.push_back(interval);
+		resources.push_back(nested);
+		CinematicResource inlineResource;
+		inlineResource.type = CinematicResource::kInline;
+		resources.push_back(inlineResource);
+		CinematicResource sound;
+		sound.type = CinematicResource::kSound;
+		resources.push_back(sound); // Ancillary cue is collected independently of the actor binding.
+		resources.push_back(nested); // Same bytes, but an independent resource record.
+		CinematicResource unrelated;
+		unrelated.type = CinematicResource::kAnimation;
+		resources.push_back(unrelated);
+		CinematicResource language;
+		language.type = CinematicResource::kLanguage;
+		resources.push_back(language);
+		actor.resources.push_back(0);
+		alias.resources.push_back(0);
+		alias.resources.push_back(1);
+		alias.resources.push_back(2);
+		TS_ASSERT(ScriptSchedulerTestAccess::mirroredTarget(alias, actor, resources));
+
+		alias.resources.clear();
+		alias.resources.push_back(2);
+		TS_ASSERT(!ScriptSchedulerTestAccess::mirroredTarget(alias, actor, resources));
+		alias.resources.clear();
+		alias.resources.push_back(3);
+		TS_ASSERT(!ScriptSchedulerTestAccess::mirroredTarget(alias, actor, resources));
+		alias.resources.clear();
+		alias.resources.push_back(4);
+		TS_ASSERT(!ScriptSchedulerTestAccess::mirroredTarget(alias, actor, resources));
+		alias.resources.clear();
+		alias.resources.push_back(5);
+		TS_ASSERT(!ScriptSchedulerTestAccess::mirroredTarget(alias, actor, resources));
+		alias.resources.clear();
+		alias.resources.push_back(0);
+		alias.offset.x = 0.25f;
+		TS_ASSERT(!ScriptSchedulerTestAccess::mirroredTarget(alias, actor, resources));
+	}
+
+	void test_explicit_chore_play_still_rejects_an_absent_chore() {
+		mountScenes();
+		uint32 task;
+		auto result = scheduler.startAuthored("SceneAdd('logic')", "scene setup", 100, task);
+		TS_ASSERT(result.status == Telltale::ScriptStatus::Complete);
+		result = scheduler.startAuthored("ChorePlay('absent.chore')", "explicit chore", 100, task);
+		TS_ASSERT(result.status == Telltale::ScriptStatus::RuntimeError);
+		TS_ASSERT(result.error.detail.contains("missing_resource"));
+	}
+
+	void test_missing_optional_idle_chore_audio_is_cached_as_silence() {
+		mountScenes();
+		Telltale::Diagnostic error;
+		TS_ASSERT(Telltale::ScriptSchedulerTestAccess::idleAudioIsCachedSilence(scheduler, "absent.chore", error));
+	}
+
 	static void symbol(Telltale::ByteBuffer &bytes, const char *name) {
 		uint64 hash = Telltale::Preferences::hash(name, strlen(name));
 		TelltaleFixtures::word(bytes, uint32(hash));
@@ -2243,7 +2648,7 @@ public:
 		if (unknownGroup) { hash(17); word(b, 0); }
 		return b;
 	}
-	void mountProjection(const char *cameraName = "cam_ui_main", const char *property = "cam_ui.prop", bool rotated = true, uint32 fov = 0x41200000) {
+	void mountProjection(const char *cameraName = "cam_ui_main", const char *property = "cam_ui.prop", bool rotated = true, uint32 fov = 0x41200000, const char *secondProperty = nullptr) {
 		using namespace TelltaleFixtures;
 		ByteBuffer ui = sceneHeader("ui_main.scene");
 		const uint body = ui.size();
@@ -2255,7 +2660,7 @@ public:
 			symbol(camera, "float"); word(camera, 1);
 			symbol(camera, "Clip Plane - Near"); word(camera, 0x446d8000); // 950
 		}
-		appendAgent(ui, cameraName, property, &camera);
+		appendAgent(ui, cameraName, property, &camera, secondProperty);
 		auto left = positionRecord(0xc0a9f573, 0, false);
 		auto right = positionRecord(0x40aaaabd, 0, false);
 		appendAgent(ui, "left", nullptr, &left);
@@ -2409,6 +2814,24 @@ public:
 		)lua", "multi-key", 1300, id);
 		TS_ASSERT_EQUALS(result.error.detail, "");
 		TS_ASSERT(result.status == Status::Complete);
+	}
+	void testEmptyAnimOrChoreStringClearsBothNamesAndRejectsInvalidNames() {
+		mountScenes();
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		TS_ASSERT(Telltale::ScriptSchedulerTestAccess::setAnimOrChore(scheduler, "Walk Animation - Eyes", "old.anm", "old.chore"));
+		auto result = scheduler.startAuthored(R"lua(
+			local p=AgentGetProperties('logic_hints')
+			p['Walk Animation - Eyes']='walk.anm'
+			p['Walk Animation - Eyes']='walk.chore'
+			assert(not pcall(function() p['Walk Animation - Eyes']='not-an-animation.txt' end))
+			assert(not pcall(function() p['Walk Animation - Eyes']='../bad.anm' end))
+			p['Walk Animation - Eyes']=''
+		)lua", "clear animation handle", 700, id);
+		TS_ASSERT_EQUALS(result.error.detail, "");
+		TS_ASSERT(result.status == Status::Complete);
+		TS_ASSERT(Telltale::ScriptSchedulerTestAccess::animOrChoreMatches(scheduler, "Walk Animation - Eyes", "", ""));
 	}
 	void testChoreOneShotsReachLuaAcrossASingleSeek() {
 		mountScenes(false, "logic_hints", false, "authored.prop");
@@ -2713,6 +3136,19 @@ public:
 		TS_ASSERT(Telltale::DialogCallbackTestAccess::returnToNavigation(scheduler));
 	}
 
+	void testDialogRestoresTemporaryVisibilityButKeepsAuthoredVisibility() {
+		mountScenes(false, "logic_hints", true);
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic') SceneAdd('ui_main')", "setup", 100, id).status == Status::Complete);
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		TS_ASSERT(scheduler.activateScene("ui_main", error));
+		TS_ASSERT(Telltale::DialogCallbackTestAccess::visibilityLifecycle(scheduler, true, false, false, true));
+		TS_ASSERT(Telltale::DialogCallbackTestAccess::visibilityLifecycle(scheduler, false, false, false, false));
+		TS_ASSERT(Telltale::DialogCallbackTestAccess::visibilityLifecycle(scheduler, true, false, true, false));
+		TS_ASSERT(Telltale::DialogCallbackTestAccess::visibilityLifecycle(scheduler, true, true, false, false));
+		TS_ASSERT(Telltale::DialogCallbackTestAccess::visibilityLifecycle(scheduler, true, false, false, false, false));
+	}
+
 	void testDialogCallsRequireRealHandlesAndIds() {
 		mountScenes();
 		Telltale::Diagnostic error;
@@ -2745,6 +3181,15 @@ public:
 		)lua", "dialog ids", 750, id);
 		TS_ASSERT_EQUALS(result.error.detail.c_str(), "");
 		TS_ASSERT(result.status == Status::Complete);
+	}
+
+	void testPreviousDialogExchangeLookupIsScopedByFileAndItem() {
+		using Telltale::ScriptSchedulerTestAccess;
+		TS_ASSERT_EQUALS(ScriptSchedulerTestAccess::previousDialogExchange(scheduler, "flotsam.dlg", "cs_once"), 0u);
+		ScriptSchedulerTestAccess::setDialogHistory(scheduler, "flotsam.dlg", "cs_once", 171);
+		TS_ASSERT_EQUALS(ScriptSchedulerTestAccess::previousDialogExchange(scheduler, "flotsam.dlg", "cs_once"), 171u);
+		TS_ASSERT_EQUALS(ScriptSchedulerTestAccess::previousDialogExchange(scheduler, "flotsam.dlg", "other"), 0u);
+		TS_ASSERT_EQUALS(ScriptSchedulerTestAccess::previousDialogExchange(scheduler, "other.dlg", "cs_once"), 0u);
 	}
 
 	void testSubtitleLifetimeFollowsOccurrencesAcrossOverlap() {
@@ -3305,7 +3750,7 @@ public:
 		}
 	}
 	void testHandleProjectionPlacesTheUiAtTheNearPlaneOnEveryUpdate() {
-		mountProjection("cam_main", "module_camera.prop", false, 0x3f800000);
+		mountProjection("cam_main", "module_camera.prop", false, 0x3f800000, "module_camera.prop");
 		Telltale::Diagnostic error;
 		TS_ASSERT(scheduler.activateScene("ui_main", error));
 		auto result = scheduler.startAuthored(R"lua(
@@ -3320,9 +3765,60 @@ public:
 			p=AgentGetWorldPos(a)
 			assert(math.abs(p.x+11.05391)<.00001 and math.abs(p.y+6.217824)<.00001 and p.z==950)
 			assert(not pcall(set,a,{x=.1,y=.1,z=3}))
+			set(a,{x=.25,y=.25,z=0},10)
+			p=AgentGetWorldPos(a)
+			assert(math.abs(p.x-0.05817847)<.00001 and math.abs(p.y-0.03272539)<.00001 and p.z==10)
+			set(a,{x=.75,y=.75,z=0},20)
+			p=AgentGetWorldPos(a)
+			assert(math.abs(p.x+0.11635694)<.00001 and math.abs(p.y+0.06545078)<.00001 and p.z==20)
+			local prior=p
+			assert(not pcall(set,a,{x=.5,y=.5,z=1},10))
+			assert(not pcall(set,a,{x=.5,y=.5,z=0},0/0))
+			assert(not pcall(set,a,{x=.5,y=.5,z=0},"10"))
+			p=AgentGetWorldPos(a) assert(p.x==prior.x and p.y==prior.y and p.z==prior.z)
+			AgentAttach(a,AgentFind('right'))
+			set(a,{x=.25,y=.25,z=0},10)
+			p=AgentGetWorldPos(a)
+			assert(math.abs(p.x-0.05817847)<.00001 and math.abs(p.y-0.03272539)<.00001 and p.z==10)
+			assert(not pcall(set,a,{x=.5,y=.5,z=0}))
 			assert(not pcall(set,{},{x=.5,y=.5,z=0}))
 			assert(AgentGetWorldPos(a).x==p.x)
 		)lua", "near plane", 1300, id);
+		TSM_ASSERT(result.error.detail.c_str(), result.status == Status::Complete);
+	}
+
+	void testRotatedUiCameraUsesItsFullRayForFixedWorldDepth() {
+		mountProjection("cam_main", "cam_ui.prop", true);
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.activateScene("ui_main", error));
+		Telltale::AgentPose camera;
+		float fov = 0;
+		TS_ASSERT(Telltale::ScriptSchedulerTestAccess::cameraPoseAndFov(scheduler, "cam_main", camera, fov));
+		const Math::Quaternion rotation = Math::Quaternion::fromEuler(90, 180, 0, Math::EO_ZYX);
+		auto expected = [&](double screenX, double screenY, double worldZ) {
+			const double height = 2 * tan(fov * .75 * M_PI / 360.0);
+			Math::Vector3d ray((.5 - screenX) * height * 1024 / 576, (.5 - screenY) * height, 1);
+			rotation.transform(ray);
+			const double scale = (worldZ - camera.position.z()) / ray.z();
+			return camera.position + ray * scale;
+		};
+		const Math::Vector3d first = expected(.25, .25, 10);
+		const Math::Vector3d second = expected(.75, .75, 20);
+		const Common::String source = Common::String::format(R"lua(
+			local camera=AgentFind('cam_main')
+			AgentSetRot(camera,{x=0,y=180,z=90})
+			local a=AgentFind('left')
+			AgentSetWorldPosFromScreenPos(a,{x=.25,y=.25,z=0},10)
+			local p=AgentGetWorldPos(a)
+			assert(math.abs(p.x-(%.9f))<.00002, tostring(p.x))
+			assert(math.abs(p.y-(%.9f))<.00002)
+			assert(p.z==10)
+			AgentAttach(a,AgentFind('right'))
+			AgentSetWorldPosFromScreenPos(a,{x=.75,y=.75,z=0},20)
+			p=AgentGetWorldPos(a)
+			assert(math.abs(p.x-(%.9f))<.00002 and math.abs(p.y-(%.9f))<.00002 and p.z==20)
+		)lua", first.x(), first.y(), second.x(), second.y());
+		auto result = scheduler.startAuthored(source, "rotated cam ui ray", 800, id);
 		TSM_ASSERT(result.error.detail.c_str(), result.status == Status::Complete);
 	}
 
@@ -3472,6 +3968,40 @@ public:
 			assert(AgentGetParent(a) == AgentFind('parent'))
 		)lua", "unbound actor", 1000, id);
 		TSM_ASSERT(result.error.detail.c_str(), result.status == Status::Complete);
+	}
+	void testHudTextPoseUsesLocalChainAtMissingExternalAnchorOnly() {
+		using namespace TelltaleFixtures;
+		Telltale::ByteBuffer scene = sceneHeader("logic.scene");
+		const uint body = scene.size();
+		word(scene, 0); word(scene, 4);
+		Telltale::ByteBuffer root = hideInline("absent"), child = hideInline("parent");
+		Telltale::ByteBuffer grandchild = hideInline("child"), other = hideInline();
+		appendAgent(scene, "parent", nullptr, &root);
+		appendAgent(scene, "grandchild", nullptr, &grandchild);
+		appendAgent(scene, "child", nullptr, &child);
+		appendAgent(scene, "other", nullptr, &other);
+		WRITE_LE_UINT32(scene.data() + body, scene.size() - body);
+		mountScenes(false, "unused", false, nullptr, nullptr, false, &scene);
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		auto result = scheduler.startAuthored("AgentSetPos('parent',{x=2,y=1,z=4}); AgentSetPos('child',{x=3,y=2,z=1})", "text-pose", 200, id);
+		TS_ASSERT(result.status == Status::Complete);
+		Telltale::AgentPose pose;
+		TS_ASSERT(!scheduler.worldPose(0, 2, pose, error));
+		TS_ASSERT_EQUALS(error.code, "agent_pose.external_parent");
+		TS_ASSERT(scheduler.hudTextPose(0, 2, pose, error));
+		TS_ASSERT_DELTA(pose.position.x(), 5.f, .00001f);
+		TS_ASSERT_DELTA(pose.position.y(), 3.f, .00001f);
+		TS_ASSERT_DELTA(pose.position.z(), 5.f, .00001f);
+
+		scheduler.reset();
+		auto cycle = hideCycleScene();
+		mountScenes(false, "unused", false, nullptr, nullptr, false, &cycle);
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		TS_ASSERT(!scheduler.hudTextPose(0, 2, pose, error));
+		TS_ASSERT_EQUALS(error.code, "agent_pose");
 	}
 	void testLateParentCreationAndLiveChangesAfterResolvingPose() {
 		auto scene = hideScene(false, "late");
@@ -3978,6 +4508,8 @@ public:
 			assert(rawget(p,key)==nil and not rawequal(current,incoming))
 			incoming.r=0.9
 			assert(p[key].r==0)
+			p[key]=nil
+			assert(p[key].r==1 and p[key].g==0.5 and p[key].b==0.25 and p[key].a==0.0625)
 			p['Hints - Scenes Entered']=18
 			assert(p['Hints - Scenes Entered']==18)
 		)lua";
@@ -4059,8 +4591,14 @@ public:
 			assert(not pcall(TextGetLineHeight, {mProps=a.mProps,__ScriptObject=a.__ScriptObject}))
 			assert(not pcall(TextGetLineHeight, a, a))
 			assert(not pcall(TextGetLineHeight, nil))
+			local creditText=string.rep('c',4906)
+			a.mProps['Text String']=creditText
+			assert(a.mProps['Text String']==creditText)
+			local oversized=string.rep('z',65537)
+			assert(not pcall(function() a.mProps['Text String']=oversized end))
+			assert(a.mProps['Text String']==creditText)
 		)lua";
-		auto result = scheduler.startAuthored(script, "metrics", 800, id);
+		auto result = scheduler.startAuthored(script, "metrics", 1600, id);
 		TS_ASSERT_EQUALS(result.error.detail, "");
 		TS_ASSERT(result.status == Status::Complete);
 		Telltale::PropertyHandleTestAccess::deactivateFirstScene(scheduler);
@@ -4130,6 +4668,7 @@ public:
 			reject(setmetatable({r=0,g=0,b=0,a=0},{}))
 			reject({r=0,g=0,b=0,a=1/0}) reject({r=0,g=0,b=0,a=0/0})
 			reject({r=0,g=0,b=0,a=1e100})
+			assert(not pcall(function() p['Hints - Scenes Entered']=nil end))
 			assert(not pcall(function() p.bool={r=0,g=0,b=0,a=0} end))
 			assert(p.bool==false)
 			p['Hints - Scenes Entered']=18
@@ -4275,6 +4814,34 @@ public:
 		camera.rotation.transform(forward);
 		TS_ASSERT_DELTA(forward.y(), -1, .0001);
 		TS_ASSERT_DELTA(camera.position.y(), 5.5, .0001);
+	}
+
+	void testCameraPathUsesOnlyFixedAuthoredPoseAndFovChannels() {
+		Telltale::MenuValue value;
+		auto fixed = Telltale::ScriptSchedulerTestAccess::cameraPath(false);
+		TS_ASSERT(fixed.constantTargetChannel("camera", 0xa1fb3b4404d8c439ULL, Telltale::MenuValue::kVector, value));
+		TS_ASSERT(fixed.constantTargetChannel("camera", 0x53f29be330d2d613ULL, Telltale::MenuValue::kQuaternion, value));
+		TS_ASSERT(fixed.constantTargetChannel("camera", Telltale::Preferences::hash("Field of View", 13), Telltale::MenuValue::kFloat, value));
+		TS_ASSERT_EQUALS(value.components[0], 54.0f);
+		TS_ASSERT(value.components[0] > 1 && value.components[0] <= 160);
+
+		auto moving = Telltale::ScriptSchedulerTestAccess::cameraPath(true);
+		TS_ASSERT(!moving.constantTargetChannel("camera", 0xa1fb3b4404d8c439ULL, Telltale::MenuValue::kVector, value));
+		auto wrongFov = Telltale::ScriptSchedulerTestAccess::cameraPath(false, true);
+		TS_ASSERT(!wrongFov.constantTargetChannel("camera", Telltale::Preferences::hash("Field of View", 13), Telltale::MenuValue::kFloat, value));
+		auto absentFov = Telltale::ScriptSchedulerTestAccess::cameraPath(false, false, true);
+		TS_ASSERT(!absentFov.constantTargetChannel("camera", Telltale::Preferences::hash("Field of View", 13), Telltale::MenuValue::kFloat, value));
+		auto outOfRangeFov = Telltale::ScriptSchedulerTestAccess::cameraPath(false, false, false, true);
+		TS_ASSERT(outOfRangeFov.constantTargetChannel("camera", Telltale::Preferences::hash("Field of View", 13), Telltale::MenuValue::kFloat, value));
+		TS_ASSERT(!(value.components[0] > 1 && value.components[0] <= 160));
+	}
+
+	void testIndexedAgentSelectableDoesNotCrossSceneNameMatches() {
+		Telltale::ScriptSchedulerTestAccess::duplicateSelectableScenes(scheduler);
+		TS_ASSERT(scheduler.agentSelectable(0, 0, false));
+		TS_ASSERT(!scheduler.agentSelectable(1, 0, true));
+		TS_ASSERT(scheduler.agentSelectable(2, 0, true));
+		TS_ASSERT(!scheduler.agentSelectable(0, 1, false));
 	}
 
 	void testWalkAnimatorCreatesALocalEyeTargetForScriptAttachments() {
@@ -4809,6 +5376,8 @@ public:
 		Telltale::Diagnostic error;
 		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
 		TS_ASSERT(scheduler.activateScene("logic", error));
+		TS_ASSERT(Telltale::PropertyHandleTestAccess::addInlineOnlyAgent(scheduler, "logic", "inline_only"));
+		TS_ASSERT(Telltale::PropertyHandleTestAccess::addInlineOnlyAgent(scheduler, "logic", "malformed_inline", true));
 		auto result = scheduler.startAuthored(R"lua(
 			local a=AgentFind('logic_hints')
 			local prop=Load('Authored.prop')
@@ -4829,6 +5398,14 @@ public:
 		)lua", "loaded global", 600, id);
 		TS_ASSERT_EQUALS(result.error.detail, "");
 		TS_ASSERT(result.status == Status::Complete);
+		result = scheduler.startAuthored(R"lua(
+			local inline=AgentFind('inline_only')
+			assert(not PropertyHasGlobal(inline.mProps, 'authored.prop'))
+			assert(PropertyExists(inline.mProps, 'Fixture Property'))
+		)lua", "inline-only property lookup", 350, id);
+		TS_ASSERT_EQUALS(result.error.detail, "");
+		TS_ASSERT(result.status == Status::Complete);
+		TS_ASSERT(Telltale::PropertyHandleTestAccess::malformedInlineRejected());
 		Telltale::PropertyHandleTestAccess::deactivateFirstScene(scheduler);
 		TS_ASSERT(scheduler.startAuthored("assert(not pcall(PropertyHasGlobal,saved,savedProp))", "stale", 150, id).status == Status::Complete);
 	}
@@ -5156,6 +5733,78 @@ public:
 		TS_ASSERT(scheduler.dispatch(1, 300).status == Status::Complete);
 	}
 
+	void testCompletedControllerHoldsOnlyLatestPosePerActorAndAnimation() {
+		using namespace Telltale;
+		ScriptScheduler held;
+		ScriptSchedulerTestAccess::addHeldController(held, 7, 19, "wheelA.anm", .4f, false, false, 100);
+		ScriptSchedulerTestAccess::addHeldController(held, 7, 19, "wheelB.anm", .4f, false, false, 101);
+		ScriptSchedulerTestAccess::addHeldController(held, 7, 19, "wheelA.anm", .4f, false, true, 102);
+		auto motions = ScriptSchedulerTestAccess::motions(held, 7);
+		TS_ASSERT_EQUALS(motions.size(), 2u);
+		TS_ASSERT_EQUALS(motions[0].timeline->heldAnimation()->reference, "wheelB.anm");
+		TS_ASSERT_EQUALS(motions[1].timeline->heldAnimation()->reference, "wheelA.anm");
+		TS_ASSERT_EQUALS(motions[1].priority, 102);
+
+		ScriptSchedulerTestAccess::addHeldController(held, 7, 19, "wheelA.anm", .4f, true, false, 103);
+		motions = ScriptSchedulerTestAccess::motions(held, 7);
+		TS_ASSERT_EQUALS(motions.size(), 1u);
+		TS_ASSERT_EQUALS(motions[0].timeline->heldAnimation()->reference, "wheelB.anm");
+
+		ScriptSchedulerTestAccess::addHeldController(held, 7, 19, "wheelA.anm", .2f, false, false, 104);
+		motions = ScriptSchedulerTestAccess::motions(held, 7);
+		TS_ASSERT_EQUALS(motions.size(), 2u);
+		TS_ASSERT_EQUALS(motions[1].timeline->heldAnimation()->reference, "wheelA.anm");
+		TS_ASSERT_DELTA(motions[1].time, .2f, .0001f);
+		TS_ASSERT(ScriptSchedulerTestAccess::motions(held, 8).empty());
+	}
+
+	void testTerminalControllerPoseDoesNotReturnAfterANewerAnimation() {
+		using namespace Telltale;
+		ScriptScheduler held;
+		ScriptSchedulerTestAccess::addTerminalController(held, 7, 19, 1);
+		auto motions = ScriptSchedulerTestAccess::motions(held, 7);
+		TS_ASSERT_EQUALS(motions.size(), 1u);
+		TS_ASSERT(motions[0].terminalPoseOnly);
+		TS_ASSERT_EQUALS(motions[0].priority, -2000000);
+		TS_ASSERT_DELTA(motions[0].time, 1, .0001f);
+
+		// A later animation takes over while it runs. Once it ends without an
+		// end-of-clip pose, the older finished pose must stay retired.
+		ScriptSchedulerTestAccess::addTerminalController(held, 7, 19, .5f, false);
+		motions = ScriptSchedulerTestAccess::motions(held, 7);
+		TS_ASSERT_EQUALS(motions.size(), 1u);
+		TS_ASSERT(!motions[0].terminalPoseOnly);
+		TS_ASSERT_DELTA(motions[0].time, .5f, .0001f);
+		ScriptSchedulerTestAccess::setLastControllerTime(held, 1);
+		TS_ASSERT(ScriptSchedulerTestAccess::motions(held, 7).empty());
+		TS_ASSERT(ScriptSchedulerTestAccess::motions(held, 8).empty());
+
+		// A later valid terminal pose replaces it; killing that controller
+		// clears the hold instead of resurrecting an older one.
+		ScriptSchedulerTestAccess::addTerminalController(held, 7, 19, 1);
+		motions = ScriptSchedulerTestAccess::motions(held, 7);
+		TS_ASSERT_EQUALS(motions.size(), 1u);
+		TS_ASSERT(motions[0].terminalPoseOnly);
+		ScriptSchedulerTestAccess::addTerminalController(held, 7, 19, 1, true, true);
+		TS_ASSERT(ScriptSchedulerTestAccess::motions(held, 7).empty());
+	}
+
+	void testFinishedDialogCanRetainItsAuthoredTerminalPose() {
+		using namespace Telltale;
+		ScriptScheduler held;
+		ScriptSchedulerTestAccess::addRetainedTerminalPose(held, 7, 19);
+		auto motions = ScriptSchedulerTestAccess::motions(held, 7);
+		TS_ASSERT_EQUALS(motions.size(), 1u);
+		TS_ASSERT(motions[0].terminalPoseOnly);
+		TS_ASSERT_DELTA(motions[0].time, 1, .0001f);
+		ScriptSchedulerTestAccess::setLastAgentPoseEpoch(held, 2);
+		TS_ASSERT(ScriptSchedulerTestAccess::motions(held, 7).empty());
+		ScriptSchedulerTestAccess::addRetainedTerminalPose(held, 7, 19);
+		motions = ScriptSchedulerTestAccess::motions(held, 7);
+		TS_ASSERT_EQUALS(motions.size(), 1u);
+		TS_ASSERT(motions[0].terminalPoseOnly);
+	}
+
 	void testControllerWaitFollowsLoopSeekAndStop() {
 		mountScenes();
 		mountPlayableChore();
@@ -5219,6 +5868,66 @@ public:
 			TS_ASSERT(scheduler.dispatch(3.f, 500).status == Status::Complete);
 		}
 	}
+
+	void testControllerFadeOutSupportsAnimationControllers() {
+		mountScenes();
+		mountPlayableChore();
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		auto result = scheduler.startAuthored(R"(
+			local p=AgentGetProperties('logic_hints')
+			c=ChorePlay(p['Handle<Chore>'],100,'default','logic_hints')
+			assert(ControllerGetContribution(c)==1)
+			assert(not pcall(ControllerFadeOut,c,-1))
+			assert(not pcall(ControllerFadeOut,c,0/0))
+			assert(not pcall(ControllerFadeOut,c,'0.5'))
+			ControllerFadeOut(c,2)
+			Yield()
+			assert(math.abs(ControllerGetContribution(c)-0.5)<0.001)
+			assert(ControllerIsPlaying(c))
+			Yield()
+			assert(ControllerGetContribution(c)==0)
+			ControllerFadeOut(c,0)
+			assert(ControllerGetContribution(c)==0)
+		)", "controller fade out", 800, id);
+		TS_ASSERT(result.status == Status::Yielded);
+		if (result.status == Status::Yielded) {
+			TS_ASSERT(scheduler.dispatch(1, 500).status == Status::Yielded);
+			TS_ASSERT(scheduler.dispatch(2, 500).status == Status::Complete);
+		}
+	}
+
+	void testControllerFadeInSupportsAnimationControllersAndKeepsTargetContribution() {
+		mountScenes();
+		mountPlayableChore();
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		auto result = scheduler.startAuthored(R"(
+			local p=AgentGetProperties('logic_hints')
+			c=ChorePlay(p['Handle<Chore>'],100,'default','logic_hints')
+			ControllerFadeTo(c,0,0.6)
+			assert(math.abs(ControllerGetContribution(c)-0.6)<0.001)
+			assert(not pcall(ControllerFadeIn,c,-1))
+			assert(not pcall(ControllerFadeIn,c,0/0))
+			assert(not pcall(ControllerFadeIn,c,'0.5'))
+			ControllerFadeIn(c,2)
+			assert(ControllerGetContribution(c)==0)
+			Yield()
+			assert(math.abs(ControllerGetContribution(c)-0.3)<0.001)
+			Yield()
+			assert(math.abs(ControllerGetContribution(c)-0.6)<0.001)
+			ControllerFadeIn(c,0)
+			assert(math.abs(ControllerGetContribution(c)-0.6)<0.001)
+		)", "controller fade in", 800, id);
+		TS_ASSERT(result.status == Status::Yielded);
+		if (result.status == Status::Yielded) {
+			TS_ASSERT(scheduler.dispatch(1, 500).status == Status::Yielded);
+			TS_ASSERT(scheduler.dispatch(2, 500).status == Status::Complete);
+		}
+	}
+
 	void testWaitedAgentChoresReleaseTheirPrivateControllers() {
 		mountScenes();
 		mountPlayableChore();
@@ -5698,7 +6407,8 @@ public:
 			assert(not pcall(AgentSetSelectable, {}, true))
 			assert(not pcall(AgentSetSelectable, actor.mProps, true))
 			assert(not pcall(AgentSetSelectable, actor, 1))
-			assert(not pcall(AgentSetSelectable, "absent", true))
+			zero(AgentSetSelectable("absent", true))
+			assert(not pcall(AgentSetSelectable, "../absent", true))
 			assert(not AgentIsHidden(actor))
 			Yield()
 			zero(AgentSetSelectable("logic_hints", true))
@@ -5710,6 +6420,25 @@ public:
 		TS_ASSERT(scheduler.dispatch(0, 500).status == Status::Complete);
 		TS_ASSERT(scheduler.agentSelectable("logic_hints", false));
 		scheduler.reset();
+		TS_ASSERT(!scheduler.agentSelectable("logic_hints", false));
+	}
+	void testAgentSetSelectableSyncsThePropertyProxyAndPropertyRemoval() {
+		mountScenes();
+		Telltale::Diagnostic error;
+		TS_ASSERT(scheduler.startAuthored("SceneAdd('logic')", "setup", 100, id).status == Status::Complete);
+		TS_ASSERT(scheduler.activateScene("logic", error));
+		const char *script = R"(
+			local actor = AgentFind("logic_hints")
+			AgentSetSelectable(actor, false)
+			assert(actor.mProps["Game Selectable"] == false)
+			actor.mProps["Game Selectable"] = true
+			assert(actor.mProps["Game Selectable"] == true)
+			PropertyRemove(actor.mProps, "Game Selectable")
+			assert(actor.mProps["Game Selectable"] == nil)
+		)";
+		auto result = scheduler.startAuthored(script, "selection property", 500, id);
+		TS_ASSERT_EQUALS(result.error.detail, "");
+		TS_ASSERT(result.status == Status::Complete);
 		TS_ASSERT(!scheduler.agentSelectable("logic_hints", false));
 	}
 	void testActiveSceneObjectAndAgentVisibility() {

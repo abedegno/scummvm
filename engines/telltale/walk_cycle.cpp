@@ -100,6 +100,19 @@ bool measureContacts(WalkCycle &cycle, const ResourceStore &store, const Propert
 
 } // End of anonymous namespace
 
+bool WalkCycle::durationSupported(const CinematicResource *body, float duration) {
+	if (!(duration >= .05f && duration <= 8))
+		return false;
+	if (!body)
+		return true;
+	if (body->intervals.size() != 1 || body->intervals.front().start != 0)
+		return false;
+	const auto &interval = body->intervals.front();
+	// A stepped Time track can repeat the one-second body for a longer chore.
+	// The stride clock follows the animation clip, not that enclosing interval.
+	return interval.looping ? interval.end >= duration : fabs(interval.end - duration) <= .0001f;
+}
+
 bool WalkCycle::load(const ResourceStore &store, const Common::String &name, const PropertySet &props, Diagnostic &error) {
 	error.clear();
 	WalkCycle staged;
@@ -135,9 +148,11 @@ bool WalkCycle::load(const ResourceStore &store, const Common::String &name, con
 	    !staged.animation.parse(staged.bytes, member, error))
 		return false;
 	staged.duration = staged.animation.duration();
-	if (!(staged.duration >= .05f && staged.duration <= 8) ||
-	    (body && fabs(body->intervals.front().end - staged.duration) > .0001f))
+	if (!durationSupported(body, staged.duration))
 		return fail(error, member, "Unsupported stride duration");
+	staged.timelineDuration = staged.duration;
+	if (body && body->intervals.front().looping && staged.chore.duration() > staged.duration)
+		staged.timelineDuration = staged.chore.duration();
 	// In these clips the root control stores forward velocity. The game
 	// script has already moved the actor by the legal distance.
 	SceneInlineVector root;
@@ -162,8 +177,10 @@ bool WalkClock::advance(const WalkCycle &cycle, float delta, float distance, flo
 	if (distance == 0) {
 		// Hold the last foot placement through the transition back to idle.
 		_weight = fadeOut > 0 ? MAX(0.f, _weight - delta / fadeOut) : 0.f;
-		if (_weight == 0)
+		if (_weight == 0) {
 			_phase = 0;
+			_timelineTime = 0;
+		}
 		return true;
 	}
 	const double advance = MAX(double(distance) / cycle.speed, double(delta) * minRate) / cycle.duration;
@@ -178,6 +195,10 @@ bool WalkClock::advance(const WalkCycle &cycle, float delta, float distance, flo
 		}
 	}
 	_phase = end - floor(end);
+	if (cycle.hasLayeredTimeline())
+		_timelineTime = fmod(_timelineTime + advance * cycle.duration, cycle.timelineDuration);
+	else
+		_timelineTime = _phase * cycle.duration;
 	_weight = fadeIn > 0 ? MIN(1.f, _weight + delta / fadeIn) : 1.f;
 	return true;
 }

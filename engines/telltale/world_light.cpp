@@ -85,6 +85,8 @@ bool WorldLighting::load(const ScriptScheduler &scheduler, uint scene, Diagnosti
 	_names.clear();
 	const auto &agents = scheduler.scenes()[scene].definition.agents;
 	for (uint i = 0; i < agents.size(); ++i) {
+		if (agents[i].hasMissingExternalParent())
+			continue;
 		if (agents[i].name.equalsIgnoreCase(scheduler.scenes()[scene].definition.filename))
 			_sceneAgent = i;
 		const auto *props = scheduler.agentProperties(scene, i);

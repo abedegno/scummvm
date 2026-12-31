@@ -482,7 +482,7 @@ Common::Error TelltaleEngine::playGame(const Common::FSNode &root) {
 	TimelineMixer timelineMixer(mixer);
 	int activeWorld = -1;
 	bool inWorld = false;
-	bool menuReady = false, inMenu = false, pointerVisible = false;
+	bool menuReady = false, hudReady = false, inMenu = false, pointerVisible = false;
 	uint32 animationRevision = 0;
 	double menuFrame = -1;
 	Common::Point mouse = _system->getEventManager()->getMousePos();
@@ -597,11 +597,13 @@ Common::Error TelltaleEngine::playGame(const Common::FSNode &root) {
 			const bool left = event.type == Common::EVENT_LBUTTONDOWN || event.type == Common::EVENT_LBUTTONUP;
 			const bool right = event.type == Common::EVENT_RBUTTONDOWN || event.type == Common::EVENT_RBUTTONUP;
 			const bool pointer = left || right || event.type == Common::EVENT_MOUSEMOVE;
+			const bool inCredits = hud.hasVisibleScene(scheduler, "ui_credits") ||
+			                       hud.hasVisibleScene(scheduler, "ui_creditsText");
 			if (pointer) {
 				mouse = event.mouse;
 				game.setMousePosition(mouse.x, mouse.y);
 			}
-			if (!inMenu && !inWorld) {
+			if (!inMenu && !inWorld && !inCredits) {
 				if (event.type == Common::EVENT_KEYDOWN && event.kbd.keycode == Common::KEYCODE_ESCAPE)
 					return Common::kNoError;
 				continue;
@@ -619,10 +621,15 @@ Common::Error TelltaleEngine::playGame(const Common::FSNode &root) {
 				moved = true;
 				input.phase = event.type == Common::EVENT_LBUTTONUP || event.type == Common::EVENT_RBUTTONUP;
 				if (scheduler.cursorHidden()) {
+					// Examine hides the system cursor while its authored cursor is
+					// positioned by mouse-move input. Its active input map still needs
+					// the button events to close the view.
+					const bool examineCursor = inWorld && !inMenu &&
+					                          hud.hasVisibleScene(scheduler, "ui_examine");
 					// The menu can hide the cursor on button-down. Always finish
 					// that press so it cannot become a drag after Resume.
 					if (left || right) {
-						if (!input.phase || !scheduler.mouseButtonDown(right))
+						if (!examineCursor && (!input.phase || !scheduler.mouseButtonDown(right)))
 							continue;
 					} else if (!inWorld || inMenu) {
 						continue;
@@ -699,6 +706,7 @@ Common::Error TelltaleEngine::playGame(const Common::FSNode &root) {
 			inWorld = false;
 			activeWorld = -1;
 			menuReady = false;
+			hudReady = false;
 			inMenu = false;
 			previous = -1;
 			fade = LegalFade();
@@ -728,6 +736,7 @@ Common::Error TelltaleEngine::playGame(const Common::FSNode &root) {
 			if (!menu.load(store, scheduler, scene, error) || !hud.load(store, scheduler, error))
 				return runtimeError(error);
 			menuReady = true;
+			hudReady = true;
 			debug(1, "Telltale loaded menu materials and cursors");
 		}
 		const bool showMenu = scene < scheduler.scenes().size() && !scheduler.scenes()[scene].hidden;
@@ -735,7 +744,8 @@ Common::Error TelltaleEngine::playGame(const Common::FSNode &root) {
 		inMenu = showMenu;
 		float elapsed;
 		int level = 0;
-		if (scheduler.choreTime("ui_legal", elapsed)) {
+		const bool legalCardActive = scheduler.choreTime("ui_legal", elapsed);
+		if (legalCardActive) {
 			if (fade.duration() == 0) {
 				const SceneDefinition *legalScene = nullptr;
 				for (const auto &entry : scheduler.scenes()) {
@@ -768,6 +778,7 @@ Common::Error TelltaleEngine::playGame(const Common::FSNode &root) {
 				if (!world.load(store, scheduler, i, error) || !hud.load(store, scheduler, error))
 					return runtimeError(error);
 				activeWorld = i;
+				hudReady = true;
 				debug(1, "Telltale loaded world %s", entry.name.c_str());
 			}
 			inWorld = true;
@@ -838,6 +849,21 @@ Common::Error TelltaleEngine::playGame(const Common::FSNode &root) {
 			}
 			pointerVisible = showPointer;
 			previous = level;
+		} else if (!legalCardActive && hud.hasVisibleScene(scheduler)) {
+			if (!hudReady) {
+				if (!hud.load(store, scheduler, error))
+					return runtimeError(error);
+				hudReady = true;
+			}
+			card.surfacePtr()->fillRect(Common::Rect(0, 0, card.w, card.h), format.RGBToColor(0, 0, 0));
+			if (!hud.drawTitles(scheduler, *card.surfacePtr(), error) ||
+			    !hud.drawOverlay(scheduler, *card.surfacePtr(), error))
+				return runtimeError(error);
+			fadeCard(card.rawSurface(), *output.surfacePtr(), int(255 * scheduler.overlayBrightness() + 0.5f));
+			if (!display.present())
+				return Common::kUnsupportedColorMode;
+			pointerVisible = false;
+			previous = -1;
 		} else if (level != previous) {
 			fadeCard(card.rawSurface(), *output.surfacePtr(), level);
 			if (!display.present())

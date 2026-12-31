@@ -88,7 +88,12 @@ bool ScriptScheduler::worldPose(uint scene, uint agent, AgentPose &result, Diagn
 	return resolvePose(scene, agent, -1, result, error, motion);
 }
 
-bool ScriptScheduler::resolvePose(uint scene, uint agent, int forbidden, AgentPose &result, Diagnostic &error, const PoseSource *motion) const {
+bool ScriptScheduler::hudTextPose(uint scene, uint agent, AgentPose &result, Diagnostic &error) const {
+	return resolvePose(scene, agent, -1, result, error, nullptr, true);
+}
+
+bool ScriptScheduler::resolvePose(uint scene, uint agent, int forbidden, AgentPose &result, Diagnostic &error,
+	                              const PoseSource *motion, bool allowMissingOuterParent) const {
 	error.clear();
 	if (scene >= _scenes.size() || !_scenes[scene].active)
 		return failPose(error, "", "Expected active scene");
@@ -142,10 +147,14 @@ bool ScriptScheduler::resolvePose(uint scene, uint agent, int forbidden, AgentPo
 				parent = object->attachedParent;
 				symbol = object->attachedJoint;
 			} else if (!validParent) {
-				failPose(error, record.name, "Unresolved parent name or Symbol");
-				if (external)
-					error.code = "agent_pose.external_parent";
-				return false;
+				if (allowMissingOuterParent && external) {
+					parent = -1;
+				} else {
+					failPose(error, record.name, "Unresolved parent name or Symbol");
+					if (external)
+						error.code = "agent_pose.external_parent";
+					return false;
+				}
 			} else {
 				parent = slot.parent;
 				symbol = record.attachmentJoint;

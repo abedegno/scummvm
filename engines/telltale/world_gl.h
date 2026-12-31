@@ -58,7 +58,7 @@ private:
 	};
 
 	GLuint texture(const RGBAImage &image, bool tile);
-	enum Pass { kPick, kScene, kGlow };
+	enum Pass { kPick, kBoxPick, kScene, kGlow };
 	void draw(Pass pass);
 
 	OpenGL::Shader _scene, _screen;
@@ -67,10 +67,12 @@ private:
 	Common::Array<WorldPoint> _vertices;
 	Common::Array<Batch> _batches;
 	ByteBuffer _hits;
+	ByteBuffer _boxHits;
 	Graphics::Surface *_frame = nullptr;
 	Common::Rect _viewport;
 	float _focal = 0, _near = 0;
 	bool _initialized = false;
+	bool _separateBoxPick = false;
 };
 
 } // End of namespace Telltale

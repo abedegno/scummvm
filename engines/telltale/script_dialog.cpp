@@ -245,6 +245,14 @@ ScriptScheduler::DialogFile *ScriptScheduler::dialogFile(const Common::String &n
 	return &_dialogFiles.back();
 }
 
+uint32 ScriptScheduler::previousDialogExchange(const Common::String &filename, const Common::String &item) const {
+	const auto history = _dialogHistory.find(filename);
+	if (history == _dialogHistory.end())
+		return 0;
+	const auto previous = history->_value.previous.find(item);
+	return previous == history->_value.previous.end() ? 0 : previous->_value;
+}
+
 bool ScriptScheduler::openDialog(DialogFile &file, const Common::String &item, uint scene, Diagnostic &error) {
 	if (_lastDialogId == 0x7fffffff || _dialogs.size() >= 8)
 		return dialogError(error, item, "Active dialog limit exceeded");
@@ -255,7 +263,7 @@ bool ScriptScheduler::openDialog(DialogFile &file, const Common::String &item, u
 		if (error.code != "dialog_selection" || !_selectedGameLogicAgent ||
 		    !resolveProperties(*_selectedGameLogicAgent, error))
 			return false;
-		const uint32 previous = history.previous.contains(item) ? history.previous[item] : 0;
+		const uint32 previous = previousDialogExchange(file.name, item);
 		if (!file.graph.select(item, _selectedGameLogicAgent->properties, _vm.randomWord(), previous, playback.plan, error))
 			return false;
 	}
@@ -329,8 +337,9 @@ int ScriptScheduler::dialogRequest(State *state) {
 			// Scene scripts use DialogExists to choose a fallback when the
 			// named item exists but none of its exchanges is eligible. A
 			// query must not consume a random draw or advance playback.
+			const uint32 previous = scheduler.previousDialogExchange(file->name, item);
 			if ((!logic || scheduler.resolveProperties(*logic, error)) &&
-			    file->graph.select(item, logic ? logic->properties : empty, 0, 0, plan, error)) {
+			    file->graph.select(item, logic ? logic->properties : empty, 0, previous, plan, error)) {
 				exists = true;
 				symbol = plan.symbol;
 			} else if (error.code != "dialog_missing" && error.code != "dialog_unavailable")
@@ -686,6 +695,90 @@ bool ScriptScheduler::commitDialogActions(const DialogPlayback &dialog, Diagnost
 	return true;
 }
 
+// Dialog examine scripts temporarily reveal a hidden, root-level usable mesh prop while it is held.
+// Keep this limited to authored world props with an animated timeline so ordinary scene actors,
+// attached props and script-created objects retain their own visibility lifecycle.
+void ScriptScheduler::captureDialogVisibility(DialogPlayback &dialog) {
+	if (dialog.visibilityCaptured)
+		return;
+	dialog.visibilityCaptured = true;
+	for (const auto &binding : dialog.timeline.bindings) {
+		AgentObject *object = binding.object;
+		if (!object || object->scene >= _scenes.size() || object->agent >= _scenes[object->scene].definition.agents.size())
+			continue;
+		const auto &scene = _scenes[object->scene];
+		const auto &agent = scene.definition.agents[object->agent];
+		if (!object->hidden || !scene.active || !scene.world || agent.created ||
+		    agent.name.equalsIgnoreCase(scene.definition.filename))
+			continue;
+		const PropertySet *properties = agentProperties(object->scene, object->agent);
+		if (!properties)
+			continue;
+		const auto mesh = properties->entries.find(Preferences::hash("D3D Mesh", 8));
+		const auto useable = properties->entries.find(Preferences::hash("Useable - Name", 14));
+		if (mesh == properties->entries.end() || mesh->_value.string.empty() ||
+		    useable == properties->entries.end() || useable->_value.string.empty())
+			continue;
+		SceneInlineTransform transform;
+		Diagnostic ignored;
+		if (!SceneInlineReader::parse(agent, transform, ignored) || !transform.parentName.empty())
+			continue;
+		const auto &target = dialog.timeline.clip.targets()[binding.target];
+		bool animated = false;
+		for (uint32 index : target.resources) {
+			if (index < dialog.timeline.clip.resources().size()) {
+				const auto type = dialog.timeline.clip.resources()[index].type;
+				animated = type == CinematicResource::kAnimation || type == CinematicResource::kChore;
+				if (animated)
+					break;
+			}
+		}
+		if (!animated)
+			continue;
+		DialogPlayback::Visibility saved;
+		saved.object = object;
+		saved.hidden = true;
+		dialog.visibility.push_back(saved);
+	}
+}
+
+void ScriptScheduler::restoreDialogVisibility(DialogPlayback &dialog) {
+	for (const auto &saved : dialog.visibility) {
+		AgentObject *object = saved.object;
+		if (!object || object->scene >= _scenes.size() || object->agent >= _scenes[object->scene].definition.agents.size())
+			continue;
+		const auto &scene = _scenes[object->scene];
+		const auto &agent = scene.definition.agents[object->agent];
+		bool authored = false;
+		for (const auto &action : dialog.plan.actions) {
+			if (action.key == kActionVisible &&
+			    (action.agent.equalsIgnoreCase(agent.name) ||
+			     action.agent.equalsIgnoreCase(scene.name + "_" + agent.name))) {
+				authored = true;
+				break;
+			}
+		}
+		if (!authored) {
+			for (const auto &binding : dialog.timeline.bindings) {
+				if (binding.object != object)
+					continue;
+				MenuValue value;
+				if (dialog.timeline.clip.sample(dialog.timeline.clip.targets()[binding.target].name,
+				                                kActionVisible, dialog.timeline.clip.duration(), value)) {
+					authored = true;
+					break;
+				}
+			}
+		}
+		if (!authored && object->hidden != saved.hidden) {
+			object->hidden = saved.hidden;
+			++_animationRevision;
+		}
+	}
+	dialog.visibility.clear();
+	dialog.visibilityCaptured = false;
+}
+
 bool ScriptScheduler::finishExchange(DialogPlayback &dialog, uint32 budget, Diagnostic &error) {
 	const DialogPlan &plan = dialog.plan;
 	// Blocking transforms are in the chore's coordinate system. Leave the
@@ -704,15 +797,33 @@ bool ScriptScheduler::finishExchange(DialogPlayback &dialog, uint32 budget, Diag
 	}
 	if (!selectDialogCamera(dialog, -1))
 		return dialogError(error, plan.chore, "Cannot release dialog camera");
+	if (!dialog.cancelled && !commitDialogActions(dialog, error))
+		return false;
+	restoreDialogVisibility(dialog);
 	if (!dialog.cancelled) {
-		if (!commitDialogActions(dialog, error))
-			return false;
 		if (!dialogScript(plan.exchangeEnd, plan.chore + "/exchange-end", budget, error) ||
 		    !dialogScript(plan.endScript, plan.chore + "/end", budget, error))
 			return false;
 	}
 	dialog.attachments.clear();
 	dialog.playing = false;
+	for (const auto &binding : dialog.timeline.bindings) {
+		const auto &object = *binding.object;
+		const uint64 key = (uint64(object.scene) << 32) | object.agent;
+		_terminalPoses.erase(key);
+		if (dialog.cancelled || binding.poseEpoch != object.poseEpoch)
+			continue;
+		Cinematic terminal = dialog.timeline.clip.terminalPoseSnapshot(binding.target);
+		if (!terminal.targetHasPose(0))
+			continue;
+		TerminalPose retained;
+		retained.scene = object.scene;
+		retained.agent = object.agent;
+		retained.target = 0;
+		retained.poseEpoch = binding.poseEpoch;
+		retained.clip = Common::move(terminal);
+		_terminalPoses[key] = Common::move(retained);
+	}
 	if (dialog.controller) {
 		dialog.controller->stopped = true;
 		dialog.controller->dialogId = 0;
@@ -840,6 +951,7 @@ bool ScriptScheduler::selectDialogCamera(DialogPlayback &dialog, const Common::S
 bool ScriptScheduler::updateExchange(DialogPlayback &dialog, uint32 budget, Diagnostic &error) {
 	const auto &plan = dialog.plan;
 	if (!dialog.playing) {
+		captureDialogVisibility(dialog);
 		if (!dialog.cancelled && !plan.backgroundChore.empty()) {
 			ChoreDefinition chore;
 			Cinematic background;

@@ -245,7 +245,51 @@ bool OpeningRun::receipt(const InputEvent &event, const GameSession &game, Diagn
 	return write("input", row, game, error);
 }
 
+Common::JSONValue OpeningRun::makeUIObservation(const Common::Array<Common::String> &names, bool cursorVisible) {
+	JSONObject values;
+	JSONArray scenes;
+	bool credits = false, menu = false;
+	for (const auto &name : names) {
+		scenes.push_back(new JSONValue(name));
+		credits = credits || name.equalsIgnoreCase("ui_credits") || name.equalsIgnoreCase("ui_creditstext");
+		menu = menu || name.equalsIgnoreCase("ui_menu");
+	}
+	values["mode"] = new JSONValue("ui");
+	values["ui_scenes"] = new JSONValue(scenes);
+	values["cursor_visible"] = new JSONValue(cursorVisible);
+	values["ui_label"] = new JSONValue(credits ? "credits" : menu ? "menu" : "ui");
+	return JSONValue(values);
+}
+
+bool OpeningRun::hasActiveWorld(const Common::Array<ScriptScheduler::SceneRegistration> &scenes) {
+	for (const auto &scene : scenes)
+		if (scene.active && scene.world)
+			return true;
+	return false;
+}
+
+Common::Array<Common::String> OpeningRun::visibleUIScenes(const Common::Array<ScriptScheduler::SceneRegistration> &scenes) {
+	Common::Array<Common::String> names;
+	for (const auto &scene : scenes)
+		if (scene.active && !scene.hidden && scene.name.hasPrefix("ui_"))
+			names.push_back(scene.name);
+	return names;
+}
+
 bool OpeningRun::snapshot(const char *id, GameSession &game, Diagnostic &error) {
+	const auto &scheduler = game.scheduler();
+	const Common::Array<Common::String> uiScenes = visibleUIScenes(scheduler.scenes());
+	const bool worldActive = hasActiveWorld(scheduler.scenes());
+	if (!worldActive) {
+		JSONValue values = makeUIObservation(uiScenes, !scheduler.cursorHidden());
+		JSONObject row;
+		row["id"] = new JSONValue(id);
+		row["observed"] = new JSONValue(values);
+		row["checkpoint_revision"] = number(game.checkpointRevision());
+		row["game_time"] = new JSONValue(double(game.history().duration()));
+		row["unsupported"] = new JSONValue(JSONArray());
+		return write("snapshot", row, game, error);
+	}
 	GameObservation state;
 	if (!game.observe(state, error))
 		return false;
@@ -264,13 +308,17 @@ bool OpeningRun::snapshot(const char *id, GameSession &game, Diagnostic &error) 
 	values["opening_complete"] = new JSONValue(_complete);
 	values["last_music_cue"] = new JSONValue(state.music);
 	values["last_ambient_cue"] = new JSONValue(state.ambient);
+	JSONArray ui;
+	for (const auto &name : uiScenes)
+		ui.push_back(new JSONValue(name));
+	values["ui_scenes"] = new JSONValue(ui);
+	values["cursor_visible"] = new JSONValue(!scheduler.cursorHidden());
 	JSONArray items;
 	for (const auto &item : state.inventory)
 		items.push_back(new JSONValue(item));
 	values["inventory"] = new JSONValue(items);
 	JSONObject row;
 	if (!_route.steps().empty()) {
-		const auto &scheduler = game.scheduler();
 		for (uint s = 0; s < scheduler.scenes().size(); ++s) {
 			const auto &scene = scheduler.scenes()[s];
 			if (!scene.active || !scene.world || !scene.name.equalsIgnoreCase(state.scene))

@@ -91,43 +91,90 @@ int ScriptScheduler::rotateAroundAxis(State *state) {
 	return pushPosition(state, result.x(), result.y(), result.z());
 }
 
-// The two-argument UI call unprojects onto the camera's near plane.
-// Scripts can then move the control farther away. Always start from the
-// authored plane, even if the control was moved on the previous frame.
-bool ScriptScheduler::placeAtNearPlane(AgentObject &object, const SceneInlineVector &screen) {
+// The two-argument UI call unprojects onto the camera's near plane. The
+// three-argument call intersects the screen ray with the requested world-Z
+// plane, as used by the examine cursor. Always derive the ray from the
+// authored camera rather than the object's previous position.
+bool ScriptScheduler::placeAtNearPlane(AgentObject &object, const SceneInlineVector &screen,
+		bool fixedWorldZ, double worldZ) {
 	const auto &scene = _scenes[object.scene];
-	if (object.parented || !scene.name.hasPrefix("ui_") || screen.z != 0 ||
+	if ((!fixedWorldZ && object.parented) || !scene.name.hasPrefix("ui_") || screen.z != 0 ||
 	    fabs(screen.x) > 128 || fabs(screen.y) > 128)
 		return false;
+	if (fixedWorldZ && !(worldZ >= -FLT_MAX && worldZ <= FLT_MAX))
+		return false;
+	auto place = [&](const Math::Vector3d &worldPosition) {
+		SceneInlineVector local;
+		if (object.parented) {
+			AgentPose current;
+			Diagnostic error;
+			if (!scriptPose(object, current, error))
+				return false;
+			const auto &q = object.localRotation;
+			Math::Quaternion inverse = Math::Quaternion(q.x, q.y, q.z, q.w) * current.rotation.inverse();
+			Math::Vector3d delta = worldPosition - current.position;
+			inverse.normalize().transform(delta);
+			local.x = object.localPosition.x + float(delta.x());
+			local.y = object.localPosition.y + float(delta.y());
+			local.z = object.localPosition.z + float(delta.z());
+		} else {
+			local.x = float(worldPosition.x());
+			local.y = float(worldPosition.y());
+			local.z = float(worldPosition.z());
+		}
+		if (!(fabs(local.x) <= FLT_MAX && fabs(local.y) <= FLT_MAX && fabs(local.z) <= FLT_MAX))
+			return false;
+		object.localPosition = local;
+		return true;
+	};
 	const Common::String name = "cam_" + scene.name.substr(3);
+	const int activeCamera = fixedWorldZ && !scene.cameraStack.empty() ? int(scene.cameraStack.back()) : -1;
 	for (uint i = 0; i < scene.definition.agents.size(); ++i) {
 		const auto &record = scene.definition.agents[i];
-		if (record.name != name || record.propertyResources.size() != 1 || record.propertyResources[0] != "module_camera.prop")
+		if ((activeCamera >= 0 ? int(i) != activeCamera : record.name != name))
 			continue;
+		bool hasModuleCamera = false, hasUiCamera = false;
+		for (const auto &resource : record.propertyResources) {
+			hasModuleCamera |= resource == "module_camera.prop";
+			hasUiCamera |= resource == "cam_ui.prop";
+		}
 		AgentObject *camera = agentObject(object.scene, i);
 		AgentPose pose;
 		Diagnostic error;
 		if (!loadProperties(*camera) || !worldPose(object.scene, i, pose, error))
 			return false;
 		const auto &entries = camera->properties.entries;
-		const auto nearPlane = entries.find(Preferences::hash("Clip Plane - Near", 17));
 		const auto fov = entries.find(Preferences::hash("Field of View", 13));
-		if (nearPlane == entries.end() || nearPlane->_value.type != PropertyValue::kFloat ||
-		    fov == entries.end() || fov->_value.type != PropertyValue::kFloat)
+		if (fov == entries.end() || fov->_value.type != PropertyValue::kFloat)
 			return false;
-		const double depth = nearPlane->_value.components[0];
 		const double degrees = fov->_value.components[0];
-		if (!(depth > 0 && depth <= 1e6 && degrees >= 1 && degrees <= 160))
+		if (!(degrees >= 1 && degrees <= 160))
+			return false;
+		if (!hasModuleCamera && (!fixedWorldZ || !hasUiCamera))
+			return false;
+		double depth = 1;
+		if (hasModuleCamera) {
+			const auto nearPlane = entries.find(Preferences::hash("Clip Plane - Near", 17));
+			if (nearPlane == entries.end() || nearPlane->_value.type != PropertyValue::kFloat)
+				return false;
+			depth = nearPlane->_value.components[0];
+		}
+		if (!(depth > 0 && depth <= 1e6))
 			return false;
 		const double height = 2 * depth * tan(degrees * .75 * M_PI / 360);
-		Math::Vector3d position((.5 - screen.x) * height * kScreenWidth / kActiveHeight,
-		                        (.5 - screen.y) * height, depth);
-		pose.rotation.transform(position);
-		position += pose.position;
-		object.localPosition.x = position.x();
-		object.localPosition.y = position.y();
-		object.localPosition.z = position.z();
-		return true;
+		Math::Vector3d ray((.5 - screen.x) * height * kScreenWidth / kActiveHeight,
+		                   (.5 - screen.y) * height, depth);
+		pose.rotation.transform(ray);
+		if (fixedWorldZ) {
+			if (fabs(ray.z()) < 1e-9)
+				return false;
+			const double scale = (worldZ - pose.position.z()) / ray.z();
+			if (!(scale > 0 && scale <= 1e6))
+				return false;
+			ray *= scale;
+		}
+		Math::Vector3d position = ray + pose.position;
+		return place(position);
 	}
 	return false;
 }

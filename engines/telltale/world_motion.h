@@ -111,7 +111,7 @@ private:
 	Cinematic *timeline(const Common::String &name, Diagnostic &error);
 	static bool holdIdlePose(const CinematicResource &resource, float time, float length);
 	bool add(uint agent, const Cinematic &clip, uint target, float time, float contribution,
-	         int32 priority, uint depth, Diagnostic &error);
+            int32 priority, uint depth, Diagnostic &error, bool terminalPoseOnly = false);
 	bool acting(uint agent, const Cinematic &clip, uint target, float time, Diagnostic &error);
 	bool idle(uint agent, const PropertySet &props, uint64 key, float time, Diagnostic &error,
 	          const IdleClock &clock = IdleClock());

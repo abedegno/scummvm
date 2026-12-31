@@ -377,6 +377,19 @@ bool ScriptScheduler::prepareWorld(uint scene, Diagnostic &error) {
 					ChoreDefinition chore;
 					if (!ChoreReader::load(*_resources, path->secondary, chore, error) || !track.path.parse(chore, error))
 						return false;
+					// Only a fully fixed camera pose uses the path's base projection.
+					// Moving rails keep their existing scene FOV and any animated FOV
+					// continues to be layered by the renderer.
+					MenuValue position, rotation, fov;
+					const uint64 fovKey = Preferences::hash("Field of View", 13);
+					if (track.path.constantTargetChannel(record.name, 0xa1fb3b4404d8c439ULL, MenuValue::kVector, position) &&
+					    track.path.constantTargetChannel(record.name, 0x53f29be330d2d613ULL, MenuValue::kQuaternion, rotation) &&
+					    track.path.constantTargetChannel(record.name, fovKey, MenuValue::kFloat, fov) &&
+					    fov.components[0] > 1 && fov.components[0] <= 160) {
+						auto authored = object->properties.entries.find(fovKey);
+						if (authored != object->properties.entries.end() && authored->_value.type == PropertyValue::kFloat)
+							authored->_value.components[0] = fov.components[0];
+					}
 				} else {
 					if (const auto *offset = property(props, "NavCam - Target Offset", PropertyValue::kVector3))
 						copyVector(track.offset, *offset);
